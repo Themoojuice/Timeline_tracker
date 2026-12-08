@@ -1,5 +1,5 @@
 // Time on Site service worker: works offline, always prefers the newest version when online.
-const CACHE = 'time-on-site-v6';
+const CACHE = 'time-on-site-v7';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './apps-script.gs',
   './daymap.js', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];
 

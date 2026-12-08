@@ -671,6 +671,15 @@ function refineDeparture(site, tv) {
 }
 function sharpenOn() { return store.get('tos.sharpen', true) && state.raw.length > 0; }
 
+// when the roster says the day containing this moment ends (epoch ms), or null on a day off
+function rosterEndAt(tp) {
+  const k = keyOf(local(tp)), wd = (keyToDate(k).getUTCDay() + 6) % 7, r = rosterFor(k)[wd];
+  if (!r || !r.on) return null;
+  const rs = toMin(r.start); let re = toMin(r.end);
+  if (rs == null || re == null) return null;
+  if (re <= rs) re += 1440;
+  return keyToDate(k).getTime() - tp.off * 60000 + re * 60000;
+}
 function computeDays() {
   const sites = state.clusters.filter(c => c.on);
   const matchSite = v => {
@@ -694,7 +703,10 @@ function computeDays() {
   const stints = [];
   for (const w of work) {
     const last = stints[stints.length - 1];
-    if (last && w.s.t - last.e.t <= STINT_GAP_MIN * 60000) {
+    // Leaving after rostered finish and coming back later is a new stint: the time away is never overtime.
+    const gapMs = last ? w.s.t - last.e.t : 0, endAt = last ? rosterEndAt(last.s) : null;
+    const leftAfterShift = endAt != null && last.e.t >= endAt - 5 * 60000 && gapMs >= 15 * 60000;
+    if (last && gapMs <= STINT_GAP_MIN * 60000 && !leftAfterShift) {
       const gap = (w.s.t - last.e.t) / 60000;
       if (gap >= SMALL_GAP_MIN) last.gaps.push({ from: last.e, to: w.s, a: last.lastSite.label, b: w.site.label });
       if (w.e.t > last.e.t) { last.e = w.e; last.lastSite = w.site; }
@@ -850,10 +862,13 @@ function avacLines(rows) {
           mins = Math.max(0, b - r.re) + early;
         } else mins = 0;
       } else { type = 'Recall Onsite'; mins = Math.max(0, b - a); }
+      // back within two hours of leaving: could be work, could be the car park, so it's yours to tick
+      const prevEnd = i > 0 ? spans[i - 1][1] : null, quickReturn = i !== main && prevEnd != null && a0 - prevEnd < 120;
       const comment = [...baseComment, b >= 1440 ? 'finished next day' : ''].filter(Boolean).join(' · ');
+      const hint = quickReturn ? `left at ${hhmm(prevEnd)} and came back; tick only if it was work` : '';
       const approx = (i === 0 && r.inEst) || (i === spans.length - 1 && r.outEst);
       out.push({ key: `${r.key}|${i}`, dayKey: r.key, date, rStart, rFin, aStart: hhmm(a), aFin: hhmm(b), meal,
-        mins, type, comment, approx, use: mins > 0 && mins >= minOver });
+        mins, type, comment, hint, approx, use: !quickReturn && mins > 0 && mins >= minOver });
     });
     if (!r.stints.length && r.note && r.rostered) {
       out.push({ key: `${r.key}|L`, dayKey: r.key, date, rStart, rFin, aStart: '', aFin: '', meal: '', mins: 0, type: 'Leave',
@@ -1147,7 +1162,7 @@ function lineSummary(k, l, on) {
   const minOver = +avacSettings().minOver || 0;
   const day = l ? dayName(l.dayKey) : 'Added';
   const when = g('as') || g('af') ? `${g('as')}–${g('af')}` : '';
-  const why = !on && l ? (l.mins > 0 && l.mins < minOver ? ` (under ${minOver} min)` : !l.mins && l.type !== 'Leave' ? ' (no overtime)' : '') : '';
+  const why = !on && l ? (l.hint ? ` (${l.hint})` : l.mins > 0 && l.mins < minOver ? ` (under ${minOver} min)` : !l.mins && l.type !== 'Leave' ? ' (no overtime)' : '') : '';
   return `<b>${esc(day)} ${esc(g('date').replace(/\/\d{4}$/, ''))}</b><span>${esc(when)}${l && l.approx ? ' ≈' : ''}</span><span class="ot">${esc(g('ot') || (l && l.type === 'Leave' ? 'Leave' : ''))}${why}</span>`;
 }
 function lineItem(k, l, on) {
@@ -1274,7 +1289,14 @@ function floorLevels(site) {
   if (!base) return null;
   // refine each level to the mean of the readings around it
   for (const q of peaks) { let s = 0, n = 0; for (const a of alts) if (Math.abs(a - q.alt) <= 0.9) { s += a; n++; } if (n) q.alt = s / n; }
-  return { base: base.alt, modes: peaks.map(q => ({ alt: q.alt, floor: Math.max(0, Math.round((q.alt - base.alt) / 4.2)) })) };
+  // Access points on one floor are surveyed a metre or two apart, so levels closer than 3 m share a floor.
+  const modes = [];
+  for (const q of peaks.sort((a, b) => a.alt - b.alt)) {
+    const prev = modes[modes.length - 1];
+    const floor = q.alt < base.alt ? 0 : prev && q.alt - prev.alt < 3 ? prev.floor : Math.max(0, Math.round((q.alt - base.alt) / 4.2));
+    modes.push({ alt: q.alt, floor: prev ? Math.max(floor, prev.floor) : floor });
+  }
+  return { base: base.alt, modes };
 }
 function rawIndex(t) { const R = state.raw; let lo = 0, hi = R.length; while (lo < hi) { const m = (lo + hi) >> 1; if (R[m][0] < t) lo = m + 1; else hi = m; } return lo; }
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

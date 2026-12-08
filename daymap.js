@@ -12,8 +12,8 @@
   const FLOOR_H = 4.2;              // metres per storey, for reading floors from Wi-Fi altitude
   const INTRO = 2.8, OUTRO = 4.2;   // seconds
   const APPROACH_M = 1500;          // the trail in and out is cut off this far from work
-  const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter',
-    'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+  const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const lerp = (a, b, t) => a + (b - a) * t;
@@ -92,7 +92,9 @@
           // a fix or two from an access point in another building is more often a stray reading than a trip
           const outHop = b.spot.out && !a.spot.out && !c.spot.out && d < 10 * 60000 && b.n <= 2;
           const floorHop = a.spot.floor === c.spot.floor && b.spot.floor !== a.spot.floor && d < 7 * 60000 && b.n <= 3;
-          if ((back || floorHop || outHop) && d < pd) { pd = d; pick = i; }
+          // passing a floor on the way up or down (the stairs or lift)
+          const transit = ((a.spot.floor < b.spot.floor && b.spot.floor < c.spot.floor) || (a.spot.floor > b.spot.floor && b.spot.floor > c.spot.floor)) && d < 4 * 60000 && b.n <= 2;
+          if ((back || floorHop || outHop || transit) && d < pd) { pd = d; pick = i; }
         }
         if (pick < 0) break;
         L.splice(pick, 1);
@@ -205,7 +207,7 @@
     const firstIn = K.find(k => k.raw && k.t < S0 && k.mode && k.mode !== 'still');
     if (hasIn) ev.push({ t: D.t0 + 1, text: firstIn && firstIn.mode === 'wheel' ? 'Rolling in' : 'On the way in' });
     ev.push({ t: S0, text: `${hm(S0, off)} · arrived` });
-    const edgeOf = t => stints.some(([a, b]) => t - a < 12 * 60000 || b - t < 12 * 60000);
+    const edgeOf = t => stints.some(([a, b]) => t >= a && t <= b && (t - a < 12 * 60000 || b - t < 12 * 60000));
     for (const m of moves) {
       const tm = (m.m0 + m.m1) / 2;
       if (m.fl) ev.push({ t: tm, text: `${hm(tm, off)} · ${m.to.z > m.from.z ? 'up' : 'down'} to ${floorName(m.to.z)}` });
@@ -243,7 +245,8 @@
     const q = `[out:json][timeout:25];(way["building"](around:420,${lat},${lng});relation["building"](around:420,${lat},${lng});` +
       `way["highway"](around:480,${lat},${lng});way["natural"~"^(coastline|water|beach|wetland|wood|scrub)$"](around:900,${lat},${lng});` +
       `relation["natural"="water"](around:900,${lat},${lng});way["leisure"~"^(park|pitch|garden|playground)$"](around:480,${lat},${lng});` +
-      `way["landuse"~"^(grass|recreation_ground)$"](around:480,${lat},${lng});way["amenity"="parking"](around:420,${lat},${lng}););out geom qt;`;
+      `way["landuse"~"^(grass|recreation_ground)$"](around:480,${lat},${lng});way["amenity"="parking"](around:420,${lat},${lng});` +
+      `way["amenity"~"^(hospital|clinic|university|college|school)$"](around:300,${lat},${lng});relation["amenity"~"^(hospital|clinic|university|college|school)$"](around:300,${lat},${lng}););out geom qt;`;
     let lastErr;
     for (const url of OVERPASS) {
       const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 20000);
@@ -259,15 +262,35 @@
     throw lastErr || new Error('no map');
   }
   // keep only what gets drawn, as [lat, lng] lists
+  // a multipolygon's outline can come in several pieces: join them end to end into rings
+  function rings(parts) {
+    const same = (a, b) => a[0] === b[0] && a[1] === b[1], out = [], left = parts.filter(p => p.length > 1).map(p => p.slice());
+    while (left.length) {
+      let ring = left.shift(), grew = true;
+      while (!same(ring[0], ring[ring.length - 1]) && grew) {
+        grew = false;
+        for (let i = 0; i < left.length; i++) {
+          const q = left[i], end = ring[ring.length - 1];
+          if (same(q[0], end)) ring = ring.concat(q.slice(1));
+          else if (same(q[q.length - 1], end)) ring = ring.concat(q.slice(0, -1).reverse());
+          else continue;
+          left.splice(i, 1); grew = true; break;
+        }
+      }
+      out.push(ring);
+    }
+    return out;
+  }
   function slimOSM(els) {
-    const out = { b: [], r: [], w: [], c: [], g: [], s: [] };
+    const out = { b: [], r: [], w: [], c: [], g: [], s: [], a: [] };
     const pts = geom => (geom || []).filter(Boolean).map(p => [+p.lat.toFixed(6), +p.lon.toFixed(6)]);
     for (const e of els) {
       const t = e.tags || {};
-      const lines = e.type === 'way' ? [pts(e.geometry)] : (e.members || []).filter(m => m.type === 'way' && m.role !== 'inner').map(m => pts(m.geometry));
+      const lines = e.type === 'way' ? [pts(e.geometry)] : rings((e.members || []).filter(m => m.type === 'way' && m.role !== 'inner').map(m => pts(m.geometry)));
       for (const L of lines) {
         if (L.length < 2) continue;
-        if (t.building && t.building !== 'no') out.b.push({ p: L, n: t.name || '', l: +t['building:levels'] || 0 });
+        if (/^(hospital|clinic|university|college|school)$/.test(t.amenity || '') && !t.building) { if (t.name) out.a.push({ p: L, n: t.name }); }
+        else if (t.building && t.building !== 'no') out.b.push({ p: L, n: t.name || '', l: +t['building:levels'] || 0 });
         else if (t.highway) {
           const h = t.highway; if (/^(proposed|construction|corridor|elevator|platform|bus_stop|raceway|abandoned)$/.test(h)) continue;
           const kind = /^(motorway|trunk|primary|secondary)/.test(h) ? 3 : /^(tertiary|residential|unclassified|living_street)/.test(h) ? 2 : h === 'service' ? 1 : 0;
@@ -314,6 +337,24 @@
       best = Math.min(best, hyp(pt[0] - x0 - u * dx, pt[1] - y0 - u * dy));
     }
     return best;
+  }
+  function clipRect(poly, x0, y0, x1, y1) {
+    let out = poly.slice();
+    if (out.length > 1 && out[0][0] === out[out.length - 1][0] && out[0][1] === out[out.length - 1][1]) out.pop();
+    const sides = [
+      [q => q[0] >= x0, (a, b) => [x0, a[1] + (b[1] - a[1]) * (x0 - a[0]) / (b[0] - a[0])]],
+      [q => q[0] <= x1, (a, b) => [x1, a[1] + (b[1] - a[1]) * (x1 - a[0]) / (b[0] - a[0])]],
+      [q => q[1] >= y0, (a, b) => [a[0] + (b[0] - a[0]) * (y0 - a[1]) / (b[1] - a[1]), y0]],
+      [q => q[1] <= y1, (a, b) => [a[0] + (b[0] - a[0]) * (y1 - a[1]) / (b[1] - a[1]), y1]]];
+    for (const [ins, cut] of sides) {
+      const inp = out; out = [];
+      for (let i = 0; i < inp.length; i++) {
+        const cur = inp[i], prev = inp[(i + inp.length - 1) % inp.length];
+        if (ins(cur)) { if (!ins(prev)) out.push(cut(prev, cur)); out.push(cur); } else if (ins(prev)) out.push(cut(prev, cur));
+      }
+      if (!out.length) break;
+    }
+    return out;
   }
   function hull(points) {
     const p = points.map(q => q.slice()).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -413,7 +454,7 @@
     function setGeo(osm) {
       const toM = L => L.map(([la, ln]) => T.P(la, ln));
       let seed = 11;
-      const g = { b: [], r: [], w: [], c: [], g: [], s: [] };
+      const g = { b: [], r: [], w: [], c: [], g: [], s: [], a: [] };
       if (osm) {
         for (const b of osm.b) { const p = toM(b.p); if (p.length > 2) g.b.push({ p, wob: wobble(p, seed++, 0.35, 2.5), n: b.n, l: b.l, a: area(p) }); }
         for (const r of osm.r) { const p = toM(r.p); g.r.push({ p: wobble(p, seed++, 0.6, 4), k: r.k, n: r.n, len: p.reduce((s, q, i) => s + (i ? hyp(q[0] - p[i - 1][0], q[1] - p[i - 1][1]) : 0), 0) }); }
@@ -421,16 +462,42 @@
         for (const c of osm.c) g.c.push({ p: wobble(toM(c.p), seed++, 0.8, 5) });
         for (const x of osm.g) g.g.push({ p: wobble(toM(x.p), seed++, 0.5, 4), n: x.n });
         for (const x of osm.s) g.s.push({ p: wobble(toM(x.p), seed++, 0.5, 4) });
+        for (const x of osm.a || []) g.a.push({ p: toM(x.p), n: x.n, a: area(toM(x.p)) });
       }
       geo = g;
       // the work building: the smallest one around where the day was spent
       const c = [T.centre.x, T.centre.y];
+      bld = null;
       let best = null;
       for (const b of g.b) if (inside(c, b.p) && (!best || b.a < best.a)) best = b;
       if (!best) { let bd = 30; for (const b of g.b) { const d = edgeDist(c, b.p); if (d < bd) { bd = d; best = b; } } }
-      if (best) bld = { p: best.p, wob: best.wob, name: best.n, guessed: false, src: best };
-      else {
-        const pts = T.spots.filter(s => !s.out).map(s => [s.x, s.y]);
+      // the named site you were on (a hospital campus, say), for the title and captions
+      let site = null; for (const a of g.a) if (inside(c, a.p) && (!site || a.a < site.a)) site = a;
+      g.siteName = site ? site.n : '';
+      const inPts = T.spots.filter(s => !s.out).map(s => [s.x, s.y]);
+      if (best) {
+        // A whole hospital is often drawn as one huge outline. Then keep just the part around where you were.
+        const ang = axisAngle(best.p), ca = Math.cos(-ang), sa = Math.sin(-ang);
+        const rot = ([x, y]) => [x * ca - y * sa, x * sa + y * ca], unrot = ([x, y]) => [x * ca + y * sa, -x * sa + y * ca];
+        const bp = best.p.map(rot), sp = (inPts.length ? inPts : [c]).map(rot);
+        const bx = [Math.min(...bp.map(q => q[0])), Math.max(...bp.map(q => q[0]))], by = [Math.min(...bp.map(q => q[1])), Math.max(...bp.map(q => q[1]))];
+        const sx = [Math.min(...sp.map(q => q[0])), Math.max(...sp.map(q => q[0]))], sy = [Math.min(...sp.map(q => q[1])), Math.max(...sp.map(q => q[1]))];
+        const spotSize = Math.max(sx[1] - sx[0], sy[1] - sy[0]);
+        if (Math.max(bx[1] - bx[0], by[1] - by[0]) > Math.max(120, spotSize * 2.5 + 60)) {
+          const mx = (sx[0] + sx[1]) / 2, my = (sy[0] + sy[1]) / 2, hx = Math.max(30, (sx[1] - sx[0]) / 2 + 24), hy = Math.max(22, (sy[1] - sy[0]) / 2 + 20);
+          const box = [mx - hx, my - hy, mx + hx, my + hy];
+          const cut = clipRect(bp, ...box);
+          if (cut.length >= 3 && area(cut) > 300) {
+            const onEdge = (q, r) => (Math.abs(q[0] - box[0]) < 0.6 && Math.abs(r[0] - box[0]) < 0.6) || (Math.abs(q[0] - box[2]) < 0.6 && Math.abs(r[0] - box[2]) < 0.6) ||
+              (Math.abs(q[1] - box[1]) < 0.6 && Math.abs(r[1] - box[1]) < 0.6) || (Math.abs(q[1] - box[3]) < 0.6 && Math.abs(r[1] - box[3]) < 0.6);
+            const P2 = cut.map(unrot), edges = cut.map((q, i) => onEdge(q, cut[(i + 1) % cut.length]));
+            bld = { p: P2, wob: wobble(P2.concat([P2[0]]), 77, 0.35, 2.5), name: best.n, guessed: false, src: null, part: true, cut: edges };
+          }
+        }
+        if (!bld) bld = { p: best.p, wob: best.wob, name: best.n, guessed: false, src: best };
+      }
+      if (!bld) {
+        const pts = inPts.slice();
         if (!pts.length) pts.push(c);
         let H2 = hull(pts.flatMap(([x, y]) => [[x - 14, y - 12], [x + 14, y - 12], [x + 14, y + 12], [x - 14, y + 12]]));
         if (H2.length < 3) H2 = [[c[0] - 25, c[1] - 18], [c[0] + 25, c[1] - 18], [c[0] + 25, c[1] + 18], [c[0] - 25, c[1] + 18]];
@@ -451,7 +518,7 @@
         if (!e.spot) continue;
         const q = [e.spot.x, e.spot.y];
         let nb = null; for (const b of g.b) if (b !== best && b.n && (inside(q, b.p) || edgeDist(q, b.p) < 10)) { nb = b; break; }
-        e.text = `${hm(e.tm, D.off)} · ${nb ? `over to ${nb.n}` : 'out of the building'}`;
+        e.text = `${hm(e.tm, D.off)} · ${nb ? `over to ${nb.n}` : bld.part && site && inside(q, site.p) ? `elsewhere in ${site.n}` : 'out of the building'}`;
       }
       fitCache = null;
     }
@@ -626,6 +693,18 @@
       // hatching on the ground floor footprint
       ctx.strokeStyle = ink((active ? 0.9 : 0.55) * Math.max(a, 0.35)); ctx.lineWidth = active ? 2 : 1.2; ctx.stroke();
       if (bld.guessed) { ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = ink(0.3 * a); poly(bld.wob, z, true); ctx.stroke(); ctx.restore(); }
+      if (bld.cut) {
+        // where the outline was cut out of a bigger building, show a dashed edge rather than a wall
+        ctx.save(); ctx.lineCap = 'round';
+        bld.cut.forEach((isCut, i) => {
+          if (!isCut) return;
+          const q = bld.p[i], r = bld.p[(i + 1) % bld.p.length];
+          ctx.beginPath(); ctx.moveTo(X(q[0], q[1]), Y(q[0], q[1], z)); ctx.lineTo(X(r[0], r[1]), Y(r[0], r[1], z));
+          ctx.strokeStyle = 'rgba(240,229,203,1)'; ctx.lineWidth = (active ? 2 : 1.2) + 2.5; ctx.stroke();
+          ctx.setLineDash([3, 5]); ctx.strokeStyle = ink(0.45 * Math.max(a, 0.35)); ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]);
+        });
+        ctx.restore();
+      }
       if (cam.tilt > 0.3 && NF > 1) {
         // label at the left-most corner
         let lx = Infinity, ly = 0;
@@ -654,7 +733,11 @@
         g.addColorStop(0, ink(0.32 * a)); g.addColorStop(0.55, ink(0.14 * a)); g.addColorStop(1, ink(0));
         ctx.save(); ctx.translate(sx, sy); ctx.scale(1, sq); ctx.translate(-sx, -sy);
         ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill(); ctx.restore();
-        if (ended && mins >= 30) { ctx.font = `italic 13px ${FONT}`; ctx.fillStyle = ink(0.85 * a); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(dur(s.live), sx + r * 0.75 + 3, sy - 2); }
+        if (ended && mins >= 30) {
+          ctx.font = `italic 13px ${FONT}`; ctx.fillStyle = ink(0.85 * a); ctx.textBaseline = 'middle';
+          const label = dur(s.live), tw = ctx.measureText(label).width, right = sx + r * 0.75 + 3;
+          if (right + tw < W - 6) { ctx.textAlign = 'left'; ctx.fillText(label, right, sy - 2); } else { ctx.textAlign = 'right'; ctx.fillText(label, sx - r * 0.75 - 3, sy - 2); }
+        }
       }
     }
     function layerItems(f, now, ended) {
@@ -710,7 +793,7 @@
       // title block
       ctx.save(); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
       ctx.fillStyle = ink(0.92); ctx.font = `italic 21px ${FONT}`; ctx.fillText(D.title, 64, 34);
-      ctx.font = `15px ${FONT}`; ctx.fillStyle = ink(0.75); ctx.fillText(bld && bld.name ? bld.name : 'Where the day went', 64, 54);
+      ctx.font = `15px ${FONT}`; ctx.fillStyle = ink(0.75); ctx.fillText((bld && bld.name) || (geo && geo.siteName) || 'Where the day went', 64, 54);
       const ot = T.otSoFar(r);
       if (D.re != null && r >= D.re && ot >= 60000) { ctx.font = `italic 20px ${FONT}`; ctx.fillStyle = red(0.95); ctx.fillText(`Overtime ${dur(Math.floor(ot / 60000) * 60000 - 30000)}`, 64, 80); }
       else if (D.rs != null && D.re != null) { ctx.font = `14px ${FONT}`; ctx.fillStyle = ink(0.7); ctx.fillText(`Rostered ${hm(D.rs, off)}–${hm(D.re, off)}`, 64, 78); }
@@ -935,7 +1018,7 @@
       root.tabIndex = -1; root.focus({ preventScroll: true });
     }
     begin();
-    return { close, seek: t => { seek(t); draw(); }, total: TOTAL, pause, play, _T: T, get p() { return p; } };
+    return { close, seek: t => { seek(t); draw(); }, total: TOTAL, pause, play, _T: T, get p() { return p; }, _dbg: () => ({ W, H, NF, bld: bld && { w: bld.w, d: bld.d, cx: bld.cx, cy: bld.cy, rot: bld.rot, part: !!bld.part, n: bld.p.length }, cam: Object.assign({}, cam), view: view(1) }) };
   }
 
   window.DayMap = { open, build };
