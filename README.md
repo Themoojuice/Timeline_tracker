@@ -29,6 +29,16 @@ Settings also cover a comment for every line (such as an internal order number),
 
 The layout follows the official form's fields and column proportions; it is not the official file and carries no government branding. The official AVAC is a dynamic Adobe (XFA) form that phone PDF viewers can't open, which is why the page draws its own. Check each form before you sign it.
 
+## Day replay
+
+In **Lines**, each day has a **▶ Map** button. It replays that day in about 40 seconds as an inked map: the trail in (wheel tracks when you're moving fast, footprints on foot), then the building split into its floors, with footprints on the floor you were on. Pools of ink grow where you stayed, a clock runs at variable speed (fast through long stays, slow for moves), the overtime counter starts at rostered finish, and a summary closes it out. **Save video** records the replay as a clip to share or keep.
+
+How it reads the data:
+
+- **Floors.** Indoors, Timeline's fixes come from Wi-Fi, and Google stores an altitude for each access point. At this workplace those altitudes sit at a few fixed levels (ground, and about 8.4 m up for level 2), so each reading is matched to the nearest level and turned into a floor. It needs a fresh export: older imports didn't keep altitude.
+- **Positions.** A Wi-Fi fix is the access point's location, not yours, typically within 10–20 m. The map shows which part of which floor, not which room. Quick hops between nearby access points, or one stray reading from another floor, are smoothed out.
+- **Streets and buildings.** The first time, it asks whether to fetch them from OpenStreetMap. Only the map area is sent, never the timeline, and the result is kept on the phone. Say no and you get plain parchment with a guessed outline of the building.
+
 ## Install it
 
 In Chrome on the phone: ⋮ → **Add to home screen** → **Install**, or tap **Install app** at the top of the page. It then opens like an app and works offline.
@@ -44,7 +54,7 @@ The sheet gets **This week** (the latest week), **AVAC** (that week's lines as t
 
 ## Privacy
 
-The location file is read inside your browser and never uploaded. The page keeps the parsed visits in this browser's storage so history outlives the phone's own Timeline; "Forget everything saved on this device" under Settings clears it, along with your details and form edits. `.gitignore` blocks `*.json` so an export can't be committed here by accident.
+The location file is read inside your browser and never uploaded. The only network request with anything location-related is the optional replay map, which asks OpenStreetMap's Overpass API for the streets and buildings around your workplace (the area only, never the timeline). The page keeps the parsed visits in this browser's storage so history outlives the phone's own Timeline; "Forget everything saved on this device" under Settings clears it, along with your details and form edits. `.gitignore` blocks `*.json` so an export can't be committed here by accident.
 
 ## How times are worked out
 

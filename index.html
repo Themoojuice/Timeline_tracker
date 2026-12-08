@@ -134,7 +134,9 @@ footer { color: var(--muted); font-size: 13px; margin-top: 20px; }
 .lines-tip { font-size: 13px; color: var(--muted); margin: 8px 0 2px; }
 .lines-tip:empty { display: none; }
 .lines ul { list-style: none; margin: 0; padding: 0; }
-.lines li { display: grid; grid-template-columns: 38px 1fr; align-items: center; border-top: 1px solid var(--line); }
+.lines li { display: grid; grid-template-columns: 38px 1fr auto; align-items: center; column-gap: 8px; border-top: 1px solid var(--line); }
+.lines .mapbtn { min-height: 34px; padding: 0 11px; font-size: 13px; border-radius: 999px; gap: 5px; white-space: nowrap; }
+.lines .mapbtn span { font-size: 10px; }
 .lines li:first-child { border-top: 0; }
 .lines .tick { display: flex; align-items: center; justify-content: flex-start; min-height: 44px; cursor: pointer; }
 .lines .tick input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
@@ -307,7 +309,7 @@ footer { color: var(--muted); font-size: 13px; margin-top: 20px; }
   </section>
 
   <footer>
-    <p>Your location file is read on this device and never uploaded. Forms are built from Google's location estimates: check each one before you sign.</p>
+    <p>Your location file is read on this device and never uploaded. (A day's replay map can, if you say yes, ask OpenStreetMap for the streets around work; it never sends your timeline.) Forms are built from Google's location estimates: check each one before you sign.</p>
     <p id="installHint">To put it on your home screen: in Chrome, tap ⋮ → <b>Add to home screen</b> → <b>Install</b>.</p>
   </footer>
 </main>
@@ -471,6 +473,8 @@ function fromTakeout(o) {
   return { kind: 'move', s, e };
 }
 
+// [time, lat, lng, accuracy, altitude, source, speed]: source G = GPS, W = Wi-Fi (with altitude), w = Wi-Fi only, C = cell
+const RAW_SRC = { GPS: 'G', WIFI: 'W', WIFI_ONLY: 'w', CELL: 'C' };
 function ingest(json, out) {
   let segs = [];
   if (Array.isArray(json)) segs = json.map(fromAndroid);
@@ -481,7 +485,9 @@ function ingest(json, out) {
     if (Array.isArray(json.rawSignals)) for (const r of json.rawSignals) {
       const p = r && r.position; if (!p) continue;
       const loc = parseLatLng(p.LatLng || p.latLng), t = Date.parse(p.timestamp);
-      if (loc && !isNaN(t)) out.raw.push([t, +loc.lat.toFixed(6), +loc.lng.toFixed(6), +p.accuracyMeters || 0]);
+      if (loc && !isNaN(t)) out.raw.push([t, +loc.lat.toFixed(6), +loc.lng.toFixed(6), +p.accuracyMeters || 0,
+        p.altitudeMeters != null ? Math.round(p.altitudeMeters * 10) / 10 : null, RAW_SRC[p.source] || 'U',
+        p.speedMetersPerSecond != null ? Math.round(p.speedMetersPerSecond * 10) / 10 : null]);
     }
   }
   else if (json && Array.isArray(json.timelineObjects)) segs = json.timelineObjects.map(fromTakeout);
@@ -1149,7 +1155,9 @@ function lineItem(k, l, on) {
   const left = l ? `<label class="tick"><input type="checkbox" data-pick="${esc(k)}" ${on ? 'checked' : ''} aria-label="Put this line on the form"></label>`
     : `<button type="button" class="del" data-del="${esc(k)}" aria-label="Remove this added line">✕</button>`;
   const editor = open ? `<div class="led">${LINE_FIELDS.map(([c, label, wide]) => `<label${wide ? ' class="wide"' : ''}>${label}<input type="text" data-k="${esc(k)}.${c}" value="${esc(v[`${k}.${c}`] || '')}"${c === 'ot' ? ' list="otTypes"' : ''}${TIME_COLS.includes(c) || c === 'meal' ? ' inputmode="numeric"' : ''} autocomplete="off" spellcheck="${c === 'com'}"></label>`).join('')}</div>` : '';
-  return `<li class="${on ? 'on' : 'off'}${open ? ' open' : ''}" data-row="${esc(k)}">${left}<button type="button" class="lsum" data-edit="${esc(k)}" aria-expanded="${open}">${lineSummary(k, l, on)}</button>${editor}</li>`;
+  const firstOfDay = l && state.days.has(l.dayKey) && state.form.all.find(x => x.dayKey === l.dayKey) === l;
+  const map = firstOfDay ? `<button type="button" class="mapbtn" data-map="${l.dayKey}" aria-label="Replay ${dayName(l.dayKey)} ${esc(l.date)} on a map"><span aria-hidden="true">▶</span> Map</button>` : '<span></span>';
+  return `<li class="${on ? 'on' : 'off'}${open ? ' open' : ''}" data-row="${esc(k)}">${left}<button type="button" class="lsum" data-edit="${esc(k)}" aria-expanded="${open}">${lineSummary(k, l, on)}</button>${map}${editor}</li>`;
 }
 function renderLines() {
   const m = state.form;
@@ -1242,13 +1250,101 @@ function afterEdit(rk) {
   updateTotals();
 }
 
+/* ---------- day replay map ---------- */
+// Floors come from the altitude Google stores for each Wi-Fi access point: find the common levels at this workplace.
+function floorLevels(site) {
+  const R = state.raw, alts = [];
+  for (const sts of state.days.values()) for (const st of sts) {
+    if (st.firstSite !== site && st.lastSite !== site) continue;
+    for (let i = rawIndex(st.s.t); i < R.length && R[i][0] <= st.e.t; i++) { const q = R[i]; if (q[5] === 'W' && q[4] != null && q[3] <= 40) alts.push(q[4]); }
+  }
+  if (alts.length < 20) return null;
+  const bins = new Map();
+  for (const a of alts) { const b = Math.round(a * 2) / 2; bins.set(b, (bins.get(b) || 0) + 1); }
+  const keys = [...bins.keys()].sort((a, b) => a - b);
+  const score = b => keys.reduce((t, k) => t + (Math.abs(k - b) <= 0.75 ? bins.get(k) : 0), 0);
+  const peaks = [];
+  for (const k of keys) {
+    const sc = score(k);
+    if (sc < Math.max(5, alts.length * 0.03) || sc < score(k - 0.5) || sc < score(k + 0.5)) continue;
+    if (peaks.length && k - peaks[peaks.length - 1].alt < 1.2) { if (sc > peaks[peaks.length - 1].n) peaks[peaks.length - 1] = { alt: k, n: sc }; continue; }
+    peaks.push({ alt: k, n: sc });
+  }
+  const base = peaks.find(q => q.n >= alts.length * 0.08);
+  if (!base) return null;
+  // refine each level to the mean of the readings around it
+  for (const q of peaks) { let s = 0, n = 0; for (const a of alts) if (Math.abs(a - q.alt) <= 0.9) { s += a; n++; } if (n) q.alt = s / n; }
+  return { base: base.alt, modes: peaks.map(q => ({ alt: q.alt, floor: Math.max(0, Math.round((q.alt - base.alt) / 4.2)) })) };
+}
+function rawIndex(t) { const R = state.raw; let lo = 0, hi = R.length; while (lo < hi) { const m = (lo + hi) >> 1; if (R[m][0] < t) lo = m + 1; else hi = m; } return lo; }
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function dayMapData(k) {
+  const row = dayRow(k); if (!row.stints.length) return null;
+  const sts = row.stints, first = sts[0], last = sts.reduce((a, b) => (b.e.t > a.e.t ? b : a));
+  const t0 = first.s.t - 12 * 60000, t1 = last.e.t + 12 * 60000, R = state.raw, fixes = [];
+  for (let i = rawIndex(t0); i < R.length && R[i][0] <= t1; i++) fixes.push(R[i]);
+  const off = first.s.off, midnight = keyToDate(k).getTime() - off * 60000, A = avacSettings();
+  // the overtime as it stands on this week's form, edits included
+  const fm = formModel(mondayOf(k));
+  const otMins = fm.rows.filter(r => r.l && r.l.dayKey === k).reduce((t, r) => { const q = parseOT(fm.v[`${r.k}.ot`]); return t + (q && q.mins ? q.mins : 0); }, 0);
+  const lv = floorLevels(first.firstSite), d = keyToDate(k);
+  return { key: k, title: `${DAY_NAMES[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`, name: A.name || 'You',
+    site: { lat: first.firstSite.lat, lng: first.firstSite.lng }, off, t0, t1, stints: sts.map(s => [s.s.t, s.e.t]),
+    rs: row.rs != null ? midnight + row.rs * 60000 : null, re: row.re != null ? midnight + row.re * 60000 : null,
+    fixes, floorBase: lv ? lv.base : null, floorModes: lv ? lv.modes : [], noAlt: fixes.length > 0 && fixes.every(q => q.length < 5),
+    otMins, countEarly: !!A.countEarly, seconds: 38 };
+}
+let dayMapLoad = null;
+const loadDayMap = () => dayMapLoad || (dayMapLoad = window.DayMap ? Promise.resolve() : new Promise((res, rej) => {
+  const sc = document.createElement('script'); sc.src = 'daymap.js'; sc.onload = res; sc.onerror = () => { dayMapLoad = null; rej(new Error('map script')); }; document.head.appendChild(sc);
+}));
+const osmCache = {
+  get: async k => ((await idb.get('osm')) || {})[k] || null,
+  set: async (k, v) => { const all = (await idb.get('osm')) || {}; all[k] = v; await idb.set('osm', all); }
+};
+let mapClosing = false;
+function openDayMap(k) {
+  if (state.dayMap && state.dayMapKey === k) return;
+  closeDayMap();
+  state.dayMapKey = k;
+  loadDayMap().then(() => {
+    if (state.dayMapKey !== k || !location.hash.startsWith('#map/')) return;
+    const D = dayMapData(k);
+    if (!D) { location.replace(`#form/${mondayOf(k)}`); return; }
+    state.dayMap = window.DayMap.open(D, {
+      cache: osmCache, osm: () => store.get('tos.osm', null), setOsm: v => store.set('tos.osm', v),
+      onClose: () => {
+        state.dayMap = null; state.dayMapKey = null;
+        if (mapClosing || !location.hash.startsWith('#map/')) return;
+        if (state.mapFromApp) history.back(); else location.replace(`#form/${mondayOf(k)}`);
+        state.mapFromApp = false;
+      }
+    });
+  }).catch(() => { alert("The map couldn't load. Check you're online and try again."); location.replace(`#form/${mondayOf(k)}`); });
+}
+function closeDayMap() {
+  if (!state.dayMap) { state.dayMapKey = null; return; }
+  mapClosing = true; const m = state.dayMap; state.dayMap = null; m.close(); mapClosing = false; state.dayMapKey = null;
+}
+function showForm(ws) {
+  $('#app').hidden = true; $('#formView').hidden = false;
+  if (state.formWeek !== ws) state.editRow = null;
+  setLinesOpen(store.get('tos.linesOpen', window.innerWidth < 900));
+  openForm(ws); window.scrollTo(0, 0);
+}
+
 function route() {
+  const mm = /^#map\/(\d{4}-\d{2}-\d{2})$/.exec(location.hash);
+  if (mm && state.visits.length) {
+    const ws = mondayOf(mm[1]);
+    if (state.formWeek !== ws || $('#formView').hidden) showForm(ws);
+    openDayMap(mm[1]);
+    return;
+  }
+  closeDayMap();
   const m = /^#form\/(\d{4}-\d{2}-\d{2})$/.exec(location.hash);
   if (m && state.visits.length) {
-    $('#app').hidden = true; $('#formView').hidden = false;
-    if (state.formWeek !== m[1]) state.editRow = null;
-    setLinesOpen(store.get('tos.linesOpen', window.innerWidth < 900));
-    openForm(m[1]); window.scrollTo(0, 0);
+    if (state.formWeek !== m[1] || $('#formView').hidden) showForm(m[1]);
   } else {
     if (!$('#formView').hidden) { $('#formView').hidden = true; $('#app').hidden = false; renderFormList(); }
     state.formWeek = null; state.form = null; state.editRow = null; document.title = 'Time on Site';
@@ -1404,8 +1500,8 @@ $('#sheetUrl').addEventListener('input', e => e.target.setCustomValidity(''));
 $('#unlink').addEventListener('click', () => { store.del('tos.sheetUrl'); store.del('tos.sheetLink'); renderSheets(); });
 $('#forget').addEventListener('click', async () => {
   if (!confirm('Forget the saved location data, your details, rosters, workplaces, form edits and sheet link on this device? Your Google Sheet is not touched.')) return;
-  await idb.del('data');
-  ['tos.sites', 'tos.roster', 'tos.rosters', 'tos.notes', 'tos.sharpen', 'tos.sheetUrl', 'tos.sheetLink', 'tos.avac', 'tos.avacPick', 'tos.avacType', 'tos.forms', 'tos.ruleOff', 'tos.linesOpen'].forEach(k => store.del(k));
+  await idb.del('data'); await idb.del('osm');
+  ['tos.sites', 'tos.roster', 'tos.rosters', 'tos.notes', 'tos.sharpen', 'tos.sheetUrl', 'tos.sheetLink', 'tos.avac', 'tos.avacPick', 'tos.avacType', 'tos.forms', 'tos.ruleOff', 'tos.linesOpen', 'tos.osm'].forEach(k => store.del(k));
   location.hash = ''; location.reload();
 });
 
@@ -1422,6 +1518,8 @@ fv.addEventListener('change', e => {
   }
 });
 $('#lineList').addEventListener('click', e => {
+  const mp = e.target.closest('[data-map]');
+  if (mp) { state.mapFromApp = true; location.hash = `#map/${mp.dataset.map}`; return; }
   const ed = e.target.closest('[data-edit]'), del = e.target.closest('[data-del]');
   if (ed) {
     const k = ed.dataset.edit;
