@@ -781,10 +781,10 @@
       ctx.strokeStyle = ink(0.6); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(sx, sy - 4); ctx.lineTo(sx, ty + th / 2); ctx.stroke();
       ctx.fillStyle = 'rgba(247,238,214,0.96)'; ctx.strokeStyle = ink(0.8);
       ctx.beginPath();
-      const x0 = sx - tw / 2, y0 = ty - th / 2;
+      const rx = clamp(sx, tw / 2 + 10, W - tw / 2 - 10), x0 = rx - tw / 2, y0 = ty - th / 2;
       ctx.moveTo(x0 - 6, y0 + 2); ctx.lineTo(x0 + tw + 6, y0 + 2); ctx.lineTo(x0 + tw, y0 + th / 2 + 1); ctx.lineTo(x0 + tw + 6, y0 + th); ctx.lineTo(x0 - 6, y0 + th); ctx.lineTo(x0, y0 + th / 2 + 1); ctx.closePath();
       ctx.fill(); ctx.stroke();
-      ctx.fillStyle = ink(0.95); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(NAME, sx, ty + 1.5);
+      ctx.fillStyle = ink(0.95); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(NAME, rx, ty + 1.5);
       ctx.restore();
     }
     let lastHeading = Math.PI / 2;
