@@ -39,6 +39,17 @@ How it reads the data:
 - **Positions.** A Wi-Fi fix is the access point's location, not yours, typically within 10–20 m. The map shows which part of which floor, not which room. Quick hops between nearby access points, or one stray reading from another floor, are smoothed out.
 - **Streets and buildings.** The first time, it asks whether to fetch them from OpenStreetMap. Only the map area is sent, never the timeline, and the result is kept on the phone. Say no and you get plain parchment with a guessed outline of the building.
 
+Around the replay:
+
+- **The oath.** Each replay opens on a blank page with the oath in pencil. Tap **Say the oath** and say it out loud (the words ink in as they're heard), or tap anywhere, or press **Just open it**. Speech uses the browser's own recognition; in Chrome that sends a few seconds of audio to Google's speech service, so it explains that and asks the first time. Without speech support it's simply a tap.
+- **Looking around.** On a phone, tilting it shifts the view so you can peer round the building (iPhones ask for motion access first: tap the tilt button). On a laptop, drag with the mouse; the view springs back when you let go.
+- **Sound.** Off until you tap the speaker, then remembered. It's all made in the browser from noise and sine waves, with no audio files: footsteps, the quill writing each caption, a chime on the stairs, a bell at rostered finish and a stamp on the summary. **Save video** records the sound too when it's on.
+- **Closing.** ✕ or **Done** drains the ink back off the page (skipped if your phone asks for reduced motion).
+
+## Sample day
+
+**Watch a sample day** on the front page, or the link [`#demo`](https://themoojuice.github.io/Timeline_tracker/#demo), plays a made-up registrar's made-up day at a made-up hospital, so anyone can see the replay before importing anything. Nothing in it is real: the town is invented and sits in open water in the Coral Sea, and it makes no network requests.
+
 ## Install it
 
 In Chrome on the phone: ⋮ → **Add to home screen** → **Install**, or tap **Install app** at the top of the page. It then opens like an app and works offline.
@@ -54,7 +65,7 @@ The sheet gets **This week** (the latest week), **AVAC** (that week's lines as t
 
 ## Privacy
 
-The location file is read inside your browser and never uploaded. The only network request with anything location-related is the optional replay map, which asks OpenStreetMap's Overpass API for the streets and buildings around your workplace (the area only, never the timeline). The page keeps the parsed visits in this browser's storage so history outlives the phone's own Timeline; "Forget everything saved on this device" under Settings clears it, along with your details and form edits. `.gitignore` blocks `*.json` so an export can't be committed here by accident.
+The location file is read inside your browser and never uploaded. The only network request with anything location-related is the optional replay map, which asks OpenStreetMap's Overpass API for the streets and buildings around your workplace (the area only, never the timeline). Saying the oath out loud is optional; in Chrome the browser's speech recognition sends that audio to Google. The page keeps the parsed visits in this browser's storage so history outlives the phone's own Timeline; "Forget everything saved on this device" under Settings clears it, along with your details and form edits. `.gitignore` blocks `*.json` so an export can't be committed here by accident.
 
 ## How times are worked out
 

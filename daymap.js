@@ -2,7 +2,8 @@
    Replays one work day from Google Timeline fixes as an inked, top-down map.
    Everything is worked out on this device. The only network request is an optional one to
    OpenStreetMap (Overpass API) for the streets and buildings of the area: it sends the map area,
-   never the timeline. */
+   never the timeline. Saying the oath out loud is optional too: it uses the browser's own speech
+   recognition (in Chrome that sends a few seconds of audio to Google's speech service). */
 (function () {
   'use strict';
 
@@ -216,7 +217,7 @@
       else if (!m.to.out && m.from.out) ev.push({ t: tm, text: `${hm(tm, off)} · back inside` });
     }
     stints.forEach(([a, b], j) => { if (j > 0) ev.push({ t: a, text: `${hm(a, off)} · back on site` }); if (j + 1 < stints.length) ev.push({ t: b, text: `${hm(b, off)} · left` }); });
-    if (re != null && re > S0 && re < E1) ev.push({ t: re, text: `${hm(re, off)} · rostered finish`, red: true });
+    if (re != null && re > S0 && re < E1) ev.push({ t: re, text: `${hm(re, off)} · rostered finish`, red: true, bell: true });
     ev.push({ t: E1, text: `${hm(E1, off)} · left${D.otMins ? ` · ${dur(D.otMins * 60000)} overtime` : ''}`, red: !!D.otMins });
     ev.sort((p, q) => p.t - q.t);
     ev.forEach(e => { e.p = unwarp(e.t); });
@@ -303,6 +304,82 @@
     }
     return out;
   }
+
+  /* ---------- small storage helpers (private browsing can refuse storage) ---------- */
+  const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* storage refused: fine, it just isn't remembered */ } };
+
+  /* ---------- sound, made from noise and sine waves: no audio files ---------- */
+  const Sound = (() => {
+    let ac = null, out = null, dest = null, noise = null;
+    const last = {}, count = {};
+    function ensure() {
+      if (!ac) {
+        const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return null;
+        try {
+          ac = new AC();
+          // everything goes through a gentle compressor, then a little make-up gain, so phone speakers carry it
+          const comp = ac.createDynamicsCompressor(); comp.threshold.value = -18; comp.knee.value = 10; comp.ratio.value = 5;
+          const lift = ac.createGain(); lift.gain.value = 1.3;
+          out = ac.createGain(); out.gain.value = 1.5; out.connect(comp); comp.connect(lift); lift.connect(ac.destination);
+          if (ac.createMediaStreamDestination) { dest = ac.createMediaStreamDestination(); lift.connect(dest); }
+          const n = Math.floor(ac.sampleRate * 2), buf = ac.createBuffer(1, n, ac.sampleRate), d = buf.getChannelData(0);
+          for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+          noise = buf;
+        } catch (e) { ac = null; return null; }
+      }
+      if (ac.state === 'suspended') ac.resume().catch(() => {});
+      return ac;
+    }
+    // each kind of sound has a minimum gap, so a burst of footprints is a patter rather than a roar
+    const due = (k, ms) => { const t = performance.now(); if (last[k] && t - last[k] < ms) return false; last[k] = t; count[k] = (count[k] || 0) + 1; return true; };
+    const ready = () => !!(ac && noise && ac.state !== 'closed');
+    function hiss(o) {
+      const { f = 1000, q = 1, type = 'bandpass', g = 0.05, a = 0.003, d = 0.06, pan = 0, at = 0, to = null } = o;
+      const t0 = ac.currentTime + at + 0.005, src = ac.createBufferSource(); src.buffer = noise;
+      const flt = ac.createBiquadFilter(); flt.type = type; flt.Q.value = q; flt.frequency.setValueAtTime(f, t0);
+      if (to) flt.frequency.exponentialRampToValueAtTime(to, t0 + a + d);
+      const env = ac.createGain(); env.gain.setValueAtTime(0.0001, t0); env.gain.exponentialRampToValueAtTime(g, t0 + a); env.gain.exponentialRampToValueAtTime(0.0001, t0 + a + d);
+      src.connect(flt); flt.connect(env);
+      let node = env;
+      if (pan && ac.createStereoPanner) { const pn = ac.createStereoPanner(); pn.pan.value = pan; env.connect(pn); node = pn; }
+      node.connect(out);
+      src.start(t0, Math.random() * 1.6); src.stop(t0 + a + d + 0.05);
+    }
+    function ring(parts, o = {}) {
+      const { g = 0.05, at = 0, type = 'sine' } = o, t0 = ac.currentTime + at + 0.005;
+      for (const [f, amp, dec] of parts) {
+        const osc = ac.createOscillator(); osc.type = type; osc.frequency.value = f;
+        const env = ac.createGain(); env.gain.setValueAtTime(0.0001, t0); env.gain.exponentialRampToValueAtTime(g * amp, t0 + 0.006); env.gain.exponentialRampToValueAtTime(0.0001, t0 + dec);
+        osc.connect(env); env.connect(out); osc.start(t0); osc.stop(t0 + dec + 0.05);
+      }
+    }
+    const R = Math.random;
+    return {
+      ensure, count, state: () => (ac ? ac.state : 'none'),
+      stream: () => (dest ? dest.stream : null),
+      // a footprint landing on paper
+      pat(side) { if (!ready() || !due('pat', 75)) return; hiss({ type: 'bandpass', f: 900 + R() * 500, q: 1.1, g: 0.2, a: 0.002, d: 0.045 + R() * 0.02, pan: side * 0.3 }); },
+      // the quill writing a letter
+      scratch() { if (!ready() || !due('scratch', 38)) return; hiss({ type: 'bandpass', f: 2800 + R() * 2400, q: 2.2, g: 0.05 + R() * 0.025, a: 0.002, d: 0.02 + R() * 0.035 }); },
+      // stairs or lift: two soft notes, rising or falling
+      chime(up) { if (!ready() || !due('chime', 400)) return; const [a, b] = up ? [659.3, 987.8] : [987.8, 659.3]; ring([[a, 1, 0.9], [a * 2, 0.25, 0.5]], { g: 0.05 }); ring([[b, 1, 1.1], [b * 2, 0.2, 0.6]], { g: 0.05, at: 0.14 }); },
+      // rostered finish: a slow, low bell
+      bell() { if (!ready() || !due('bell', 1500)) return; const f = 174.6; ring([[f, 1, 3.6], [f * 2, 0.55, 2.6], [f * 2.4, 0.4, 2.0], [f * 3, 0.28, 1.6], [f * 4.2, 0.18, 1.1], [f * 5.4, 0.1, 0.8]], { g: 0.085 }); hiss({ type: 'bandpass', f: 1800, q: 1.2, g: 0.04, a: 0.001, d: 0.05 }); },
+      // wheels on the street
+      whoosh() { if (!ready() || !due('whoosh', 900)) return; hiss({ type: 'bandpass', f: 280, to: 1300, q: 0.9, g: 0.05, a: 0.22, d: 0.7 }); },
+      // a page turning
+      rustle() { if (!ready() || !due('rustle', 500)) return; for (let i = 0; i < 7; i++) hiss({ type: 'bandpass', f: 2200 + R() * 2600, q: 0.7, g: 0.025 + R() * 0.035, a: 0.004, d: 0.05 + R() * 0.07, at: i * 0.055 + R() * 0.03, pan: (R() - 0.5) * 0.6 }); },
+      // the summary card landing like a stamp
+      stamp() { if (!ready() || !due('stamp', 800)) return; hiss({ type: 'lowpass', f: 260, q: 0.9, g: 0.3, a: 0.002, d: 0.14 }); ring([[92, 1, 0.3]], { g: 0.12 }); },
+      // the oath accepted
+      spark() { if (!ready() || !due('spark', 800)) return; [1046.5, 1318.5, 1568, 2093].forEach((f, i) => ring([[f, 1, 0.7]], { g: 0.03, at: i * 0.07 })); }
+    };
+  })();
+
+  const SPEAKER = '<path d="M4 9h3l5-4v14l-5-4H4z" fill="currentColor" stroke="none"/>';
+  const iconSound = on => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">${SPEAKER}${on ? '<path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>' : '<path d="M16 9.5l5 5M21 9.5l-5 5"/>'}</svg>`;
+  const ICON_TILT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="3.5" width="7" height="17" rx="2" transform="rotate(-20 12 12)"/><path d="M3.5 14.5a9 9 0 0 0 3.5 5M20.5 9.5a9 9 0 0 0-3.5-5"/></svg>';
 
   /* ---------- drawing helpers ---------- */
   // hand-drawn wobble: subdivide, then nudge each point sideways with smooth noise
@@ -403,7 +480,7 @@
 .dm { position: fixed; inset: 0; z-index: 60; background: #e7d6b0; touch-action: none; -webkit-user-select: none; user-select: none; overscroll-behavior: contain; }
 .dm canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .dm button { font: 600 15px/1 system-ui, sans-serif; border-radius: 999px; border: 1.5px solid rgba(52,36,20,.55); background: rgba(246,236,212,.92); color: #34240f; min-height: 44px; padding: 0 16px; cursor: pointer; }
-.dm button.primary { background: #34240f; color: #f4e8cc; border-color: #34240f; }
+.dm button.primary { background: #34240f !important; color: #f4e8cc !important; border-color: #34240f !important; }
 .dm .dm-x { position: absolute; top: calc(10px + env(safe-area-inset-top)); left: 10px; width: 44px; padding: 0; font-size: 20px; }
 .dm .dm-bar { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 12px; }
 .dm .dm-bar input[type=range] { flex: 1; accent-color: #8f2a1b; height: 32px; }
@@ -414,6 +491,18 @@
 .dm .dm-card .row { display: flex; gap: 10px; flex-wrap: wrap; }
 .dm .dm-end { position: absolute; left: 0; right: 0; bottom: calc(76px + env(safe-area-inset-bottom)); display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; padding: 0 14px; }
 .dm .dm-note { position: absolute; left: 0; right: 0; bottom: calc(132px + env(safe-area-inset-bottom)); text-align: center; font: 13px/1.3 system-ui, sans-serif; color: rgba(52,36,20,.8); padding: 0 20px; }
+.dm .dm-icon { width: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.dm .dm-icon svg { width: 22px; height: 22px; }
+.dm .dm-icon[aria-pressed="true"] { background: #34240f; color: #f4e8cc; border-color: #34240f; }
+.dm .dm-gate { position: absolute; left: 0; right: 0; bottom: calc(86px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 0 20px; text-align: center; }
+.dm .dm-gate p { margin: 0; font: italic 17px/1.35 ${FONT}; color: rgba(52,36,20,.8); max-width: 34em; }
+.dm .dm-gate .row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.dm .dm-mic, .dm .dm-open { min-height: 50px; padding: 0 22px; font-size: 16px; }
+.dm .dm-mic.listening { animation: dmPulse 1.3s ease-in-out infinite; }
+@keyframes dmPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(143,42,27,.45); } 60% { box-shadow: 0 0 0 12px rgba(143,42,27,0); } }
+.dm.gated .dm-play, .dm.gated .dm-bar input { visibility: hidden; }
+.dm.draining .dm-bar, .dm.draining .dm-end, .dm.draining .dm-x, .dm.draining .dm-note, .dm.draining .dm-gate { opacity: 0; transition: opacity .2s; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .dm .dm-mic.listening { animation: none; outline: 3px solid rgba(143,42,27,.6); } }
 .dm [hidden] { display: none !important; }`;
     document.head.appendChild(s);
     if (!document.querySelector('link[data-dm-font]')) {
@@ -431,23 +520,39 @@
     root.innerHTML = `<canvas aria-hidden="true"></canvas>
       <button class="dm-x" type="button" aria-label="Close the replay">✕</button>
       <div class="dm-note" hidden></div>
-      <div class="dm-end" hidden><button type="button" class="dm-replay">↺ Replay</button><button type="button" class="dm-save">Save video</button><button type="button" class="primary dm-done">Done</button></div>
-      <div class="dm-bar"><button class="dm-play" type="button" aria-label="Pause">❚❚</button><input type="range" min="0" max="1000" value="0" aria-label="Replay position"></div>
+      <div class="dm-end" hidden><button type="button" class="dm-replay">↺ Replay</button><button type="button" class="dm-save">Save video</button><button type="button" class="primary dm-done"></button></div>
+      <div class="dm-gate" hidden><div class="row"><button type="button" class="primary dm-mic" hidden></button><button type="button" class="dm-open">Open the map</button></div><p class="dm-hint" aria-live="polite"></p></div>
+      <div class="dm-bar"><button class="dm-play" type="button" aria-label="Pause">❚❚</button><input type="range" min="0" max="1000" value="0" aria-label="Replay position"><button class="dm-icon dm-snd" type="button" aria-pressed="false" aria-label="Sound"></button><button class="dm-icon dm-tilt" type="button" aria-pressed="false" aria-label="Tilt the phone to look around" hidden>${ICON_TILT}</button></div>
       <div class="dm-card" hidden></div>`;
+    root.querySelector('.dm-done').textContent = opts.doneText || 'Done';
     document.body.appendChild(root);
     const cv = root.querySelector('canvas'), ctx = cv.getContext('2d');
     const $ = s => root.querySelector(s);
     const TOTAL = INTRO + T.total + OUTRO;
     let W = 0, H = 0, dpr = 1, paper = null;
     let playing = false, p = 0, raf = 0, last = 0, closed = false, recorder = null;
+    let endH = 44;                // height of the row of buttons at the end, measured on resize
     let geo = null;               // map geometry in metres
     let bld = null;               // the work building (polygon in metres), real or guessed
     const NAME = (D.name || 'You').trim();
+    const reduceMotion = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+    // sound: off unless switched on (it remembers); "live" is true only while playing forward, never while seeking
+    let soundOn = lsGet('tos.sound') === 'on', live = false, lastCap = null, lastCapN = 0, lastIntroN = 0, sndShown = null;
+    // the oath at the start, and the ink draining away at the end
+    let gated = false, drainAt = 0, afterClose = null, speech = null, listenTimer = 0;
+    const OATH = D.otMins ? 'I solemnly swear I was working late' : 'I solemnly swear I was at work', OATH_W = OATH.split(' ');
+    const oath = { inked: 0, done: false };
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    // looking around: the phone's tilt (dev) plus a finger or mouse drag, eased into look
+    const look = { yaw: 0, pitch: 0 }, dev = { yaw: 0, pitch: 0 }, drag = { on: false, id: null, x: 0, y: 0, yaw: 0, pitch: 0, y0: 0, p0: 0, moved: false };
+    let tiltOn = false, tiltBase = null;
 
     function resize() {
       W = root.clientWidth; H = root.clientHeight; dpr = Math.min(2.5, window.devicePixelRatio || 1);
       cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-      paper = parchment(W, H, dpr); fitCache = null; seek(p, true); draw();
+      paper = parchment(W, H, dpr); fitCache = null;
+      const e = $('.dm-end'), was = e.hidden; e.style.visibility = 'hidden'; e.hidden = false; endH = e.offsetHeight || 44; e.hidden = was; e.style.visibility = '';
+      seek(p, true); draw();
     }
 
     /* geometry of the area, in metres from work */
@@ -589,17 +694,21 @@
         const stride = 12 / cam.s;
         if (!lastFoot) lastFoot = { x: pos.x, y: pos.y, z: pos.z };
         let d = hyp(pos.x - lastFoot.x, pos.y - lastFoot.y), guard = 0;
-        if (d < 0.01 && Math.abs(pos.z - lastFoot.z) > 0.15) { feet.push({ x: pos.x, y: pos.y, z: pos.z, h: pos.h, side: side = -side, p: p1, lift: true }); lastFoot = { x: pos.x, y: pos.y, z: pos.z }; }
+        if (d < 0.01 && Math.abs(pos.z - lastFoot.z) > 0.15) { feet.push({ x: pos.x, y: pos.y, z: pos.z, h: pos.h, side: side = -side, p: p1, lift: true }); lastFoot = { x: pos.x, y: pos.y, z: pos.z }; if (live && soundOn) Sound.pat(side); }
         while (d >= stride && guard++ < 30) {
           const u = stride / d, nx = lerp(lastFoot.x, pos.x, u), ny = lerp(lastFoot.y, pos.y, u), nz = lerp(lastFoot.z, pos.z, u);
           side = -side; feet.push({ x: nx, y: ny, z: nz, h: Math.atan2(pos.y - lastFoot.y, pos.x - lastFoot.x), side, p: p1 });
           lastFoot = { x: nx, y: ny, z: nz }; d = hyp(pos.x - lastFoot.x, pos.y - lastFoot.y);
+          if (live && soundOn) Sound.pat(side);
         }
-        if (prevPos && Math.round(prevPos.z) !== Math.round(pos.z)) links.push({ x: pos.x, y: pos.y, z0: Math.round(prevPos.z), z1: Math.round(pos.z), p: p1 });
+        if (prevPos && Math.round(prevPos.z) !== Math.round(pos.z)) {
+          links.push({ x: pos.x, y: pos.y, z0: Math.round(prevPos.z), z1: Math.round(pos.z), p: p1 });
+          if (live && soundOn) Sound.chime(Math.round(pos.z) > Math.round(prevPos.z));
+        }
         if (feet.length > 900) feet.splice(0, feet.length - 900);
       } else if (pos.mode === 'wheel') {
         lastFoot = null;
-        if (!curTrack) { curTrack = { pts: [], p: p1 }; tracks.push(curTrack); if (prevPos) curTrack.pts.push([prevPos.x, prevPos.y]); }
+        if (!curTrack) { curTrack = { pts: [], p: p1 }; tracks.push(curTrack); if (prevPos) curTrack.pts.push([prevPos.x, prevPos.y]); if (live && soundOn) Sound.whoosh(); }
         const lp = curTrack.pts[curTrack.pts.length - 1];
         if (!lp || hyp(pos.x - lp[0], pos.y - lp[1]) * cam.s > 3) curTrack.pts.push([pos.x, pos.y]);
       } else { lastFoot = null; curTrack = null; }
@@ -612,14 +721,15 @@
       outroLift = 0;
       const end = INTRO + T.total;
       if (to > end) { for (let q = end; q < to; q += 1 / 30) { p = Math.min(to, q + 1 / 30); outroCam(1 / 30); } }
-      p = to; if (!quiet) syncUI();
+      p = to; lastIntroN = Math.floor(p * 30) + 1; lastCap = null;
+      if (!quiet) syncUI();
     }
     // after the day: lift the camera back over the building, leaving room for the summary card
     function outroCam(dt) {
       const end = INTRO + T.total;
       if (p <= end) { outroLift = 0; return; }
       const u = clamp((p - end) / 1.1, 0, 1);
-      outroLift = smooth(u) * (cardH() - 10);
+      outroLift = smooth(u) * (cardH() - 10 + Math.max(0, endH - 44));
       camStep(view(T.hasFloors ? 1 : 0.55), dt, false);
     }
 
@@ -847,10 +957,19 @@
       ctx.restore();
     }
     function intro(a) {
-      ctx.save(); ctx.globalAlpha = a; ctx.font = `italic ${Math.min(26, W / 15)}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      const txt = D.otMins ? 'I solemnly swear I was working late' : 'I solemnly swear I was at work', n = Math.min(txt.length, Math.floor(p * 30) + 1);
-      ctx.fillStyle = ink(0.92); ctx.fillText(txt.slice(0, n), W / 2, H * 0.44);
-      ctx.font = `15px ${FONT}`; ctx.fillStyle = ink(0.65); ctx.fillText(D.title, W / 2, H * 0.44 + 34);
+      ctx.save(); ctx.globalAlpha = a; ctx.font = `italic ${Math.min(26, W / 15)}px ${FONT}`; ctx.textBaseline = 'middle';
+      const y = H * 0.44;
+      if (gated || oath.done) {
+        // waiting at the gate: the oath in pencil, each word inked as it's said
+        const x0 = W / 2 - ctx.measureText(OATH).width / 2;
+        ctx.textAlign = 'left';
+        ctx.fillStyle = ink(gated ? 0.22 : 0.92); ctx.fillText(OATH, x0, y);
+        if (gated && oath.inked > 0) { ctx.fillStyle = ink(0.92); ctx.fillText(OATH_W.slice(0, oath.inked).join(' '), x0, y); }
+      } else {
+        const n = Math.min(OATH.length, Math.floor(p * 30) + 1);
+        ctx.textAlign = 'center'; ctx.fillStyle = ink(0.92); ctx.fillText(OATH.slice(0, n), W / 2, y);
+      }
+      ctx.textAlign = 'center'; ctx.font = `15px ${FONT}`; ctx.fillStyle = ink(0.65); ctx.fillText(D.title, W / 2, y + 34);
       ctx.restore();
     }
     function reveal(u) {
@@ -875,7 +994,7 @@
     const cardH = () => 128 + cardLines().length * 24;
     function outroCard(a) {
       const lines = cardLines();
-      const w = Math.min(W - 40, 340), h = cardH(), x = (W - w) / 2, y = H - 128 - h - (1 - a) * 12;
+      const w = Math.min(W - 40, 340), h = cardH(), x = (W - w) / 2, y = H - 84 - endH - h - (1 - a) * 12;
       ctx.save(); ctx.globalAlpha = a;
       ctx.fillStyle = 'rgba(246,236,212,0.96)'; ctx.strokeStyle = ink(0.7); ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, 12) : ctx.rect(x, y, w, h); ctx.fill(); ctx.stroke();
@@ -890,6 +1009,12 @@
 
     function draw() {
       if (!W) return;
+      // looking around nudges the camera for this frame only; the replay's own camera carries on underneath
+      const baseRot = cam.rot, baseTilt = cam.tilt;
+      cam.rot = baseRot + look.yaw; cam.tilt = clamp(baseTilt + look.pitch, 0, 1.15);
+      try { paint(); } finally { cam.rot = baseRot; cam.tilt = baseTilt; }
+    }
+    function paint() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.drawImage(paper, 0, 0, W, H);
       const now = p - INTRO, r = T.warp(clamp(now, 0, T.total)), pos = T.posAt(r);
@@ -930,20 +1055,52 @@
       $('.dm-play').textContent = playing ? '❚❚' : '▶';
       $('.dm-play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
       $('.dm-end').hidden = !(p >= TOTAL - 0.05 && !recorder);
+      if (sndShown !== soundOn) { sndShown = soundOn; const b = $('.dm-snd'); b.innerHTML = iconSound(soundOn); b.setAttribute('aria-pressed', String(soundOn)); }
+      $('.dm-tilt').setAttribute('aria-pressed', String(tiltOn));
     }
     function frame(ts) {
       if (closed) return;
       const dt = last ? Math.min(0.05, (ts - last) / 1000) : 0; last = ts;
+      if (!drag.on) { const k = Math.exp(-dt * 2.2); drag.yaw *= k; drag.pitch *= k; }
+      const ke = 1 - Math.exp(-dt * 7);
+      look.yaw += (dev.yaw + drag.yaw - look.yaw) * ke; look.pitch += (dev.pitch + drag.pitch - look.pitch) * ke;
+      if (drainAt) {
+        // closing: the ink drains back off the page
+        const u = 1 - (ts - drainAt) / 850;
+        if (u <= 0) { close(); return; }
+        draw(); reveal(u); raf = requestAnimationFrame(frame); return;
+      }
       if (playing) {
-        const to = Math.min(TOTAL, p + dt);
+        const from = p, to = Math.min(TOTAL, p + dt);
+        live = true;
         if (to - INTRO > simP) { while (simP < to - INTRO - 1e-6 && simP < T.total) step(Math.min(1 / 30, to - INTRO - simP)); }
+        live = false;
         p = to;
         outroCam(dt);
+        if (soundOn) cues(from, p);
         if (p >= TOTAL) { playing = false; if (recorder) finishRecording(); }
         syncUI();
       }
       draw();
       raf = requestAnimationFrame(frame);
+    }
+    // sounds tied to moments rather than to footprints: the page, the quill, the bell, the stamp
+    function cues(a, b) {
+      const end = INTRO + T.total;
+      if (a < INTRO * 0.45 && b >= INTRO * 0.45) Sound.rustle();
+      if (b < INTRO) {
+        if (!oath.done) { const n = Math.min(OATH.length, Math.floor(b * 30) + 1); if (n > lastIntroN && OATH[n - 1] !== ' ') Sound.scratch(); lastIntroN = n; }
+        return;
+      }
+      for (const e of T.ev) { const ep = INTRO + e.p; if (e.bell && ep > a && ep <= b) Sound.bell(); }
+      const pp = b - INTRO; let cur = null; for (const e of T.ev) if (e.p <= pp + 1e-3) cur = e;
+      if (cur && b < end + 0.2) {
+        if (cur !== lastCap) { lastCap = cur; lastCapN = 0; }
+        const n = Math.min(cur.text.length, Math.floor((pp - cur.p) * 34) + 1);
+        if (n > lastCapN && cur.text[n - 1] !== ' ') Sound.scratch();
+        lastCapN = n;
+      }
+      if (a < end + 0.4 && b >= end + 0.4) Sound.stamp();
     }
     function play() { if (p >= TOTAL) seek(0); playing = true; last = 0; syncUI(); }
     function pause() { playing = false; syncUI(); }
@@ -951,11 +1108,25 @@
     /* save as a video, recorded from a fresh run */
     function startRecording() {
       if (!cv.captureStream || !window.MediaRecorder) { note('This browser can’t record video.'); return; }
-      const type = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
-      if (!type) { note('This browser can’t record video.'); return; }
-      const chunks = [];
-      try { recorder = new MediaRecorder(cv.captureStream(30), { mimeType: type, videoBitsPerSecond: 6e6 }); }
-      catch (e) { note('Recording didn’t start.'); recorder = null; return; }
+      const VIDEO_ONLY = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
+      // H.264 video first, as it plays almost everywhere; AAC sound where the browser can make it, else Opus
+      const WITH_SOUND = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1.42E01E,opus', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+      const chunks = [], video = cv.captureStream(30), audio = soundOn && Sound.ensure() ? Sound.stream() : null;
+      let type = null;
+      if (audio && audio.getAudioTracks().length) {
+        // with sound on, the recording carries the sound too
+        type = WITH_SOUND.find(t => MediaRecorder.isTypeSupported(t));
+        if (type) {
+          try { recorder = new MediaRecorder(new MediaStream([...video.getVideoTracks(), ...audio.getAudioTracks()]), { mimeType: type, videoBitsPerSecond: 6e6, audioBitsPerSecond: 128000 }); }
+          catch (e) { recorder = null; }
+        }
+      }
+      if (!recorder) {
+        type = VIDEO_ONLY.find(t => MediaRecorder.isTypeSupported(t));
+        if (!type) { note('This browser can’t record video.'); return; }
+        try { recorder = new MediaRecorder(video, { mimeType: type, videoBitsPerSecond: 6e6 }); }
+        catch (e) { note('Recording didn’t start.'); recorder = null; return; }
+      }
       recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
       recorder.onstop = async () => {
         const ext = type.includes('mp4') ? 'mp4' : 'webm', blob = new Blob(chunks, { type: type.split(';')[0] });
@@ -972,20 +1143,180 @@
 
     function close() {
       if (closed) return; closed = true; cancelAnimationFrame(raf);
+      stopListening();
       if (recorder && recorder.state !== 'inactive') { recorder.onstop = null; recorder.stop(); }
-      window.removeEventListener('resize', onResize); root.remove();
+      window.removeEventListener('resize', onResize); window.removeEventListener('deviceorientation', onOrient); root.remove();
       if (opts.onClose) opts.onClose();
+      if (afterClose) afterClose();
     }
+    // closing by hand drains the ink first (closing from outside, like the back button, is immediate)
+    function requestClose() {
+      if (closed || drainAt) return;
+      if (reduceMotion || recorder || !W || !paper) { close(); return; }
+      stopListening(); playing = false; drainAt = performance.now(); last = 0; root.classList.add('draining');
+      if (soundOn) Sound.rustle();
+    }
+
+    /* the oath: say it, or just tap */
+    function hint(t) { $('.dm-hint').textContent = t; }
+    function micUI(on) { const b = $('.dm-mic'); b.classList.toggle('listening', on); b.innerHTML = on ? 'Listening…' : '<span aria-hidden="true">🎙</span> Say the oath'; }
+    function gateButtons() {
+      const solo = $('.dm-mic').hidden, o = $('.dm-open');
+      o.textContent = solo ? 'Open the map' : 'Just open it'; o.classList.toggle('primary', solo);
+    }
+    function showGate() {
+      gated = true; root.classList.add('gated'); $('.dm-gate').hidden = false; $('.dm-mic').hidden = !SR; micUI(false); gateButtons();
+      hint(SR ? 'or tap anywhere to open the map' : 'Tap anywhere to open the map');
+      syncUI();
+    }
+    function passGate(how) {
+      if (!gated) return;
+      gated = false; root.classList.remove('gated'); $('.dm-gate').hidden = true; stopListening();
+      if ($('.dm-card').dataset.voice) { $('.dm-card').hidden = true; delete $('.dm-card').dataset.voice; }
+      if (how === 'voice') oath.done = true;
+      if (how === 'api') { syncUI(); return; }
+      if (soundOn) Sound.ensure();
+      if (DOE && coarse && needPerm && !isIOS && !tiltOn) tiltQuietly();
+      p = 0; lastIntroN = 0; play();
+    }
+    function stopListening() {
+      clearTimeout(listenTimer);
+      if (!speech) return;
+      const s = speech; speech = null;
+      try { s.onresult = s.onerror = s.onend = null; s.abort(); } catch (e) { /* already stopped */ }
+      micUI(false);
+    }
+    function askVoice() {
+      const c = $('.dm-card'); c.hidden = false; c.dataset.voice = '1';
+      c.innerHTML = '<h3>Say the oath</h3><p>Your browser listens for a few seconds and turns what you say into words. In Chrome that audio goes to Google’s speech service; nothing else is sent, and your timeline stays on this device.</p><div class="row"><button type="button" class="primary" data-v="yes">Listen</button><button type="button" data-v="no">Just tap instead</button></div>';
+      c.onclick = e => {
+        const b = e.target.closest('[data-v]'); if (!b) return;
+        c.hidden = true; c.onclick = null; delete c.dataset.voice;
+        if (b.dataset.v === 'yes') { lsSet('tos.voice', 'yes'); listen(); } else hint('Tap anywhere to open the map');
+      };
+    }
+    const norm = w => w.toLowerCase().replace(/[^a-z']/g, '');
+    const inkedCount = said => { let i = 0; for (const w of said.split(/\s+/)) if (i < OATH_W.length && norm(w) && norm(w) === norm(OATH_W[i])) i++; return i; };
+    function listen() {
+      if (!SR || speech || !gated) return;
+      if (lsGet('tos.voice') !== 'yes') { askVoice(); return; }
+      let s;
+      try { s = new SR(); } catch (e) { $('.dm-mic').hidden = true; gateButtons(); hint('Speech isn’t available here. Tap anywhere to open the map.'); return; }
+      speech = s;
+      s.lang = /^en/i.test(navigator.language || '') ? navigator.language : 'en-AU';
+      s.interimResults = true; s.continuous = false; s.maxAlternatives = 3;
+      let heard = '', won = false;
+      s.onresult = e => {
+        const res = Array.from(e.results);
+        heard = res.map(r => (r[0] ? r[0].transcript : '')).join(' ');
+        const all = res.map(r => Array.from(r).map(x => x.transcript).join(' ')).join(' ').toLowerCase();
+        oath.inked = Math.max(oath.inked, inkedCount(heard));
+        const sworn = /solemn|swear|swore|sworn/.test(all);
+        const finished = res.some(r => r.isFinal) || oath.inked >= OATH_W.length || /no good|working late|at work/.test(all);
+        if (!won && sworn && finished) { won = true; succeed(); }
+      };
+      s.onerror = e => {
+        const er = e && e.error; if (er === 'aborted') return;
+        const blocked = er === 'not-allowed' || er === 'service-not-allowed';
+        stopListening();
+        if (blocked) { $('.dm-mic').hidden = true; gateButtons(); }
+        hint(blocked ? 'The microphone is blocked here, so tap anywhere to open the map.' : er === 'no-speech' ? 'Didn’t hear anything. Try again, or tap anywhere.'
+          : er === 'network' ? 'The speech service couldn’t be reached. Tap anywhere to open the map.' : 'That didn’t work. Try again, or tap anywhere.');
+      };
+      s.onend = () => {
+        if (speech !== s) return;
+        speech = null; clearTimeout(listenTimer); micUI(false);
+        if (!won && gated) { oath.inked = 0; hint(heard ? 'That didn’t sound like the oath. Try again, or tap anywhere.' : 'Didn’t catch that. Try again, or tap anywhere.'); }
+      };
+      try { s.start(); } catch (e) { speech = null; hint('Speech isn’t available right now. Tap anywhere to open the map.'); return; }
+      micUI(true); hint(`Say it out loud: “${OATH}”`);
+      listenTimer = setTimeout(() => { try { s.stop(); } catch (e) { /* already stopped */ } }, 9000);
+    }
+    function succeed() {
+      oath.inked = OATH_W.length; hint('Sworn.');
+      if (soundOn) Sound.spark();
+      const s = speech; speech = null; clearTimeout(listenTimer);
+      try { if (s) { s.onresult = s.onerror = s.onend = null; s.abort(); } } catch (e) { /* already stopped */ }
+      micUI(false);
+      setTimeout(() => { if (!closed) passGate('voice'); }, 650);
+    }
+
+    /* tilting the phone, or dragging, to look around */
+    const DOE = window.DeviceOrientationEvent, coarse = !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+    const needPerm = !!(DOE && typeof DOE.requestPermission === 'function');
+    function onOrient(e) {
+      if (e.beta == null || e.gamma == null) return;
+      const tb = $('.dm-tilt'); if (tb.hidden) tb.hidden = false;
+      if (!tiltOn) return;
+      let b = e.beta, g = e.gamma;
+      const ang = screen.orientation && typeof screen.orientation.angle === 'number' ? screen.orientation.angle : (window.orientation || 0);
+      if (ang === 90) [b, g] = [-g, b]; else if (ang === 270 || ang === -90) [b, g] = [g, -b]; else if (ang === 180) [b, g] = [-b, -g];
+      if (!tiltBase) tiltBase = { b, g };
+      // the resting angle slowly follows the phone, so holding it still at any angle settles the view
+      tiltBase.b += (b - tiltBase.b) * 0.004; tiltBase.g += (g - tiltBase.g) * 0.004;
+      dev.yaw = clamp((g - tiltBase.g) * 0.014, -0.5, 0.5);
+      dev.pitch = clamp((b - tiltBase.b) * 0.012, -0.35, 0.35);
+    }
+    // iPhones ask before sharing motion, so tilting starts off there and the button asks. Chrome has the same
+    // call but answers yes without asking, so there tilting simply starts on (unless reduced motion is set).
+    const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    function tiltQuietly() {
+      if (reduceMotion || tiltOn) return;
+      Promise.resolve().then(() => DOE.requestPermission()).then(r => {
+        if (r !== 'granted' || closed) return;
+        window.removeEventListener('deviceorientation', onOrient); window.addEventListener('deviceorientation', onOrient);
+        tiltOn = true; tiltBase = null; syncUI();
+      }).catch(() => { $('.dm-tilt').hidden = false; });
+    }
+    if (DOE && coarse) {
+      if (needPerm && isIOS) $('.dm-tilt').hidden = false;
+      else if (needPerm) tiltQuietly();                                   // the button shows once a reading arrives
+      else { tiltOn = !reduceMotion; window.addEventListener('deviceorientation', onOrient); }
+    }
+    $('.dm-tilt').addEventListener('click', async () => {
+      if (tiltOn) { tiltOn = false; dev.yaw = dev.pitch = 0; tiltBase = null; syncUI(); return; }
+      if (needPerm) {
+        try {
+          const r = await DOE.requestPermission();
+          if (r !== 'granted') { note('Motion access was turned down, so tilting is off.'); setTimeout(() => note(''), 4000); return; }
+        } catch (e) { note('Tilting isn’t available here.'); setTimeout(() => note(''), 4000); return; }
+        window.removeEventListener('deviceorientation', onOrient); window.addEventListener('deviceorientation', onOrient);
+      }
+      tiltOn = true; tiltBase = null; syncUI();
+    });
+    cv.addEventListener('pointerdown', e => { drag.on = true; drag.id = e.pointerId; drag.x = e.clientX; drag.y = e.clientY; drag.y0 = drag.yaw; drag.p0 = drag.pitch; drag.moved = false; });
+    cv.addEventListener('pointermove', e => {
+      if (!drag.on || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved) { if (hyp(dx, dy) < 8) return; drag.moved = true; try { cv.setPointerCapture(e.pointerId); } catch (er) { /* fine without capture */ } }
+      drag.yaw = clamp(drag.y0 + dx * 0.006, -0.9, 0.9); drag.pitch = clamp(drag.p0 + dy * 0.004, -0.45, 0.45);
+    });
+    const endDrag = e => { if (e.pointerId === drag.id) drag.on = false; };
+    cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
+
     const onResize = () => resize();
     window.addEventListener('resize', onResize);
-    $('.dm-x').addEventListener('click', close);
-    $('.dm-done').addEventListener('click', close);
+    $('.dm-x').addEventListener('click', () => requestClose());
+    $('.dm-done').addEventListener('click', () => { afterClose = opts.onDone || null; requestClose(); });
     $('.dm-replay').addEventListener('click', () => { seek(0); play(); });
     $('.dm-save').addEventListener('click', startRecording);
     $('.dm-play').addEventListener('click', () => (playing ? pause() : play()));
+    $('.dm-snd').addEventListener('click', () => { soundOn = !soundOn; lsSet('tos.sound', soundOn ? 'on' : 'off'); if (soundOn && Sound.ensure()) Sound.scratch(); syncUI(); });
+    $('.dm-mic').addEventListener('click', () => { if (soundOn) Sound.ensure(); listen(); });
+    $('.dm-open').addEventListener('click', () => passGate('tap'));
     $('.dm-bar input').addEventListener('input', e => { if (recorder) return; pause(); seek(+e.target.value / 1000 * TOTAL); draw(); });
-    cv.addEventListener('click', () => { if (recorder) return; if (p < INTRO && playing) { seek(INTRO); return; } playing ? pause() : play(); });
-    root.addEventListener('keydown', e => { if (e.key === 'Escape') close(); if (e.key === ' ') { e.preventDefault(); playing ? pause() : play(); } });
+    cv.addEventListener('click', () => {
+      if (drag.moved) { drag.moved = false; return; }      // that was a drag, not a tap
+      if (recorder || drainAt) return;
+      if (gated) { passGate('tap'); return; }
+      if (p < INTRO && playing) { seek(INTRO); return; }
+      playing ? pause() : play();
+    });
+    root.addEventListener('keydown', e => {
+      if (e.key === 'Escape') requestClose();
+      else if (gated && (e.key === 'Enter' || e.key === ' ') && !e.target.closest('button')) { e.preventDefault(); passGate('tap'); }
+      else if (e.key === ' ' && !gated) { e.preventDefault(); playing ? pause() : play(); }
+    });
 
     /* start: ask once about the map, then ink it in */
     async function begin() {
@@ -1013,12 +1344,15 @@
       if (D.noAlt) { note('Import a fresh Timeline export to see which floor you were on.'); setTimeout(() => note(''), 6000); }
       setGeo(osm); fitCache = null; reset(); p = 0; draw();
       if (opts.at != null) { seek(opts.at); }
-      if (!opts.paused) play();
+      if (opts.gate === false || opts.at != null || opts.paused) { if (!opts.paused) play(); else syncUI(); }
+      else showGate();
       raf = requestAnimationFrame(frame);
       root.tabIndex = -1; root.focus({ preventScroll: true });
     }
     begin();
-    return { close, seek: t => { seek(t); draw(); }, total: TOTAL, pause, play, _T: T, get p() { return p; }, _dbg: () => ({ W, H, NF, bld: bld && { w: bld.w, d: bld.d, cx: bld.cx, cy: bld.cy, rot: bld.rot, part: !!bld.part, n: bld.p.length }, cam: Object.assign({}, cam), view: view(1) }) };
+    return { close, requestClose, seek: t => { passGate('api'); seek(t); draw(); }, total: TOTAL, pause, play: () => (gated ? passGate('tap') : play()), _T: T, get p() { return p; },
+      _dbg: () => ({ W, H, NF, bld: bld && { w: bld.w, d: bld.d, cx: bld.cx, cy: bld.cy, rot: bld.rot, part: !!bld.part, n: bld.p.length }, cam: Object.assign({}, cam), view: view(1),
+        gated, playing, oath: Object.assign({}, oath), look: Object.assign({}, look), dev: Object.assign({}, dev), tiltOn, soundOn, sounds: Object.assign({}, Sound.count), audio: Sound.state(), draining: !!drainAt, listening: !!speech }) };
   }
 
   window.DayMap = { open, build };

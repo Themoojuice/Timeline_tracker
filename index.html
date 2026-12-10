@@ -51,6 +51,8 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .file { position: relative; }
 .file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .big { width: 100%; min-height: 56px; font-size: 17px; }
+.demo { margin-top: 10px; }
+.demo-note { margin: 6px 2px 0; font-size: 13px; color: var(--muted); text-align: center; }
 .status { margin: 12px 0 0; font-size: 14px; color: var(--muted); min-height: 1.5em; }
 .status.err { color: var(--warn); }
 .status a { color: var(--accent); font-weight: 600; }
@@ -229,14 +231,17 @@ footer { color: var(--muted); font-size: 13px; margin-top: 20px; }
       <input type="file" id="file" accept=".json,application/json" multiple>
       <span id="fileLabel">Import Timeline</span>
     </label>
+    <a class="btn big demo" href="#demo" id="demoBtn"><span aria-hidden="true">▶</span> Watch a sample day</a>
+    <p class="demo-note">A made-up doctor’s day, so you can see the replay before importing anything.</p>
     <p id="status" class="status" role="status" aria-live="polite"></p>
-    <details class="help">
+    <details class="help" id="howTo">
       <summary>How to get the Timeline file</summary>
       <ol>
-        <li>On your phone: Settings → Location → Location services → Timeline.</li>
-        <li>Tap <b>Export Timeline data</b> and save the file.</li>
-        <li>Tap <b>Import Timeline</b> here and pick it (newest file is usually at the top).</li>
+        <li>Android: Settings → Location → Location services → Timeline → <b>Export Timeline data</b>, and save the file.</li>
+        <li>iPhone: in the Google Maps app, tap your profile picture → Settings → Location &amp; privacy → <b>Export Timeline data</b>. (Menus move around: it may also be under Your Timeline → ⋯ → Location &amp; privacy settings.)</li>
+        <li>Tap <b>Import Timeline</b> here and pick the file (the newest is usually at the top).</li>
       </ol>
+      <p class="hint">Timeline is off until you turn it on, and it only knows where you’ve been since then. Turn it on today and you’ll have a month to look at in a month. Floors and footsteps come from your phone’s raw readings, and exports seem to carry only about the last month of those, so export every few weeks: each import adds to what’s already saved here.</p>
     </details>
   </section>
 
@@ -309,7 +314,7 @@ footer { color: var(--muted); font-size: 13px; margin-top: 20px; }
   </section>
 
   <footer>
-    <p>Your location file is read on this device and never uploaded. (A day's replay map can, if you say yes, ask OpenStreetMap for the streets around work; it never sends your timeline.) Forms are built from Google's location estimates: check each one before you sign.</p>
+    <p>Your location file is read on this device and never uploaded. (A day's replay map can, if you say yes, ask OpenStreetMap for the streets around work; it never sends your timeline. Saying the oath out loud is optional and uses your browser's speech recognition, which in Chrome sends a few seconds of audio to Google.) Forms are built from Google's location estimates: check each one before you sign.</p>
     <p id="installHint">To put it on your home screen: in Chrome, tap ⋮ → <b>Add to home screen</b> → <b>Install</b>.</p>
   </footer>
 </main>
@@ -1344,6 +1349,34 @@ function openDayMap(k) {
     });
   }).catch(() => { alert("The map couldn't load. Check you're online and try again."); location.replace(`#form/${mondayOf(k)}`); });
 }
+// the sample day: a made-up doctor in a made-up town, for anyone who hasn't imported anything
+let demoLoad = null;
+const loadDemo = () => demoLoad || (demoLoad = window.TOSDemo ? Promise.resolve() : new Promise((res, rej) => {
+  const sc = document.createElement('script'); sc.src = 'demo.js'; sc.onload = res; sc.onerror = () => { demoLoad = null; rej(new Error('demo script')); }; document.head.appendChild(sc);
+}));
+function openDemo() {
+  if (state.dayMap && state.dayMapKey === 'demo') return;
+  closeDayMap();
+  state.dayMapKey = 'demo';
+  Promise.all([loadDayMap(), loadDemo()]).then(() => {
+    if (state.dayMapKey !== 'demo' || location.hash !== '#demo') return;
+    const town = window.TOSDemo.osm();
+    state.dayMap = window.DayMap.open(window.TOSDemo.day(), {
+      cache: { get: async () => town, set: async () => {} }, osm: () => 'yes',
+      doneText: 'Try it with my Timeline', onDone: () => setTimeout(showHowTo, 80),
+      onClose: () => {
+        state.dayMap = null; state.dayMapKey = null;
+        if (mapClosing || location.hash !== '#demo') return;
+        if (state.mapFromApp) history.back(); else location.replace('#');
+        state.mapFromApp = false;
+      }
+    });
+  }).catch(() => { state.dayMapKey = null; alert("The sample day couldn't load. Check you're online and try again."); location.replace('#'); });
+}
+function showHowTo() {
+  const d = $('#howTo'); if (!d) return;
+  d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
 function closeDayMap() {
   if (!state.dayMap) { state.dayMapKey = null; return; }
   mapClosing = true; const m = state.dayMap; state.dayMap = null; m.close(); mapClosing = false; state.dayMapKey = null;
@@ -1356,6 +1389,7 @@ function showForm(ws) {
 }
 
 function route() {
+  if (location.hash === '#demo') { openDemo(); return; }
   const mm = /^#map\/(\d{4}-\d{2}-\d{2})$/.exec(location.hash);
   if (mm && state.visits.length) {
     const ws = mondayOf(mm[1]);
@@ -1523,7 +1557,7 @@ $('#unlink').addEventListener('click', () => { store.del('tos.sheetUrl'); store.
 $('#forget').addEventListener('click', async () => {
   if (!confirm('Forget the saved location data, your details, rosters, workplaces, form edits and sheet link on this device? Your Google Sheet is not touched.')) return;
   await idb.del('data'); await idb.del('osm');
-  ['tos.sites', 'tos.roster', 'tos.rosters', 'tos.notes', 'tos.sharpen', 'tos.sheetUrl', 'tos.sheetLink', 'tos.avac', 'tos.avacPick', 'tos.avacType', 'tos.forms', 'tos.ruleOff', 'tos.linesOpen', 'tos.osm'].forEach(k => store.del(k));
+  ['tos.sites', 'tos.roster', 'tos.rosters', 'tos.notes', 'tos.sharpen', 'tos.sheetUrl', 'tos.sheetLink', 'tos.avac', 'tos.avacPick', 'tos.avacType', 'tos.forms', 'tos.ruleOff', 'tos.linesOpen', 'tos.osm', 'tos.sound', 'tos.voice'].forEach(k => store.del(k));
   location.hash = ''; location.reload();
 });
 
@@ -1539,6 +1573,7 @@ fv.addEventListener('change', e => {
     putFormState(m.ws, m.f); openForm(m.ws);
   }
 });
+$('#demoBtn').addEventListener('click', () => { state.mapFromApp = true; });
 $('#lineList').addEventListener('click', e => {
   const mp = e.target.closest('[data-map]');
   if (mp) { state.mapFromApp = true; location.hash = `#map/${mp.dataset.map}`; return; }
