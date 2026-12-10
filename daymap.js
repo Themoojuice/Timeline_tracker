@@ -848,7 +848,7 @@
     }
     function intro(a) {
       ctx.save(); ctx.globalAlpha = a; ctx.font = `italic ${Math.min(26, W / 15)}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      const txt = 'I solemnly swear I was working late', n = Math.min(txt.length, Math.floor(p * 30) + 1);
+      const txt = D.otMins ? 'I solemnly swear I was working late' : 'I solemnly swear I was at work', n = Math.min(txt.length, Math.floor(p * 30) + 1);
       ctx.fillStyle = ink(0.92); ctx.fillText(txt.slice(0, n), W / 2, H * 0.44);
       ctx.font = `15px ${FONT}`; ctx.fillStyle = ink(0.65); ctx.fillText(D.title, W / 2, H * 0.44 + 34);
       ctx.restore();
@@ -880,7 +880,7 @@
       ctx.fillStyle = 'rgba(246,236,212,0.96)'; ctx.strokeStyle = ink(0.7); ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, 12) : ctx.rect(x, y, w, h); ctx.fill(); ctx.stroke();
       ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
-      ctx.fillStyle = ink(0.9); ctx.font = `italic 24px ${FONT}`; ctx.fillText('Overtime managed.', W / 2, y + 38);
+      ctx.fillStyle = ink(0.9); ctx.font = `italic 24px ${FONT}`; ctx.fillText(D.otMins ? 'Overtime managed.' : 'Shift managed.', W / 2, y + 38);
       ctx.fillStyle = D.otMins ? red(0.95) : ink(0.8); ctx.font = `40px ${FONT}`; ctx.fillText(D.otMins ? dur(D.otMins * 60000) : '0:00', W / 2, y + 84);
       ctx.font = `italic 14px ${FONT}`; ctx.fillStyle = ink(0.7); ctx.fillText(D.otMins ? 'overtime on the form' : 'no overtime on the form', W / 2, y + 104);
       let yy = y + 130;
