@@ -326,6 +326,13 @@
     return out;
   }
 
+  /* ---------- buildings OpenStreetMap only has as part of a whole campus ----------
+     Outside walls only, traced from aerial imagery (Esri World Imagery, checked against the Queensland
+     Government's 2021 aerial photos, which show the lot still empty). What anyone can see from above: no interiors. */
+  const KNOWN_BUILDINGS = [
+    { n: 'Jugarrbaajing · Mental Health Unit', l: 4, p: [[-16.913442, 145.768704], [-16.913359, 145.768803], [-16.913331, 145.7688], [-16.913332, 145.768831], [-16.913383, 145.768845], [-16.913396, 145.768944], [-16.913377, 145.768966], [-16.913398, 145.769006], [-16.913395, 145.769031], [-16.91338, 145.769101], [-16.913308, 145.769105], [-16.913263, 145.769107], [-16.913258, 145.769243], [-16.913243, 145.769286], [-16.913243, 145.76933], [-16.913226, 145.769411], [-16.913213, 145.769515], [-16.913203, 145.769536], [-16.913205, 145.76958], [-16.913246, 145.769601], [-16.913279, 145.769578], [-16.913319, 145.769545], [-16.913378, 145.769489], [-16.913396, 145.769432], [-16.913431, 145.76937], [-16.913473, 145.76932], [-16.913511, 145.769269], [-16.913546, 145.769238], [-16.91357, 145.769201], [-16.913634, 145.769119], [-16.913609, 145.769081], [-16.913636, 145.769071], [-16.913666, 145.769064], [-16.913675, 145.769001], [-16.91369, 145.768985], [-16.913681, 145.768905], [-16.913666, 145.768898], [-16.913652, 145.768859], [-16.913632, 145.768842], [-16.913592, 145.768853], [-16.913577, 145.768838], [-16.913594, 145.768806], [-16.913539, 145.768757], [-16.913521, 145.768732], [-16.913488, 145.76875], [-16.913463, 145.768737], [-16.913453, 145.768712]] }
+  ];
+
   /* ---------- small storage helpers (private browsing can refuse storage) ---------- */
   const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* storage refused: fine, it just isn't remembered */ } };
@@ -609,12 +616,18 @@
         for (const x of osm.s) g.s.push({ p: wobble(toM(x.p), seed++, 0.5, 4) });
         for (const x of osm.a || []) g.a.push({ p: toM(x.p), n: x.n, a: area(toM(x.p)) });
       }
+      // traced buildings nearby (these work even without the OpenStreetMap request)
+      for (const k of KNOWN_BUILDINGS) {
+        const p = toM(k.p); if (Math.min(...p.map(([x, y]) => hyp(x - T.centre.x, y - T.centre.y))) > 600) continue;
+        g.b.push({ p, wob: wobble(p.concat([p[0]]), seed++, 0.3, 2.5), n: k.n, l: k.l, a: area(p), known: true });
+      }
       geo = g;
       // the work building: the smallest one around where the day was spent
       const c = [T.centre.x, T.centre.y];
       bld = null;
       let best = null;
-      for (const b of g.b) if (inside(c, b.p) && (!best || b.a < best.a)) best = b;
+      for (const b of g.b) if (b.known && (inside(c, b.p) || edgeDist(c, b.p) < 12) && (!best || b.a < best.a)) best = b;
+      if (!best) for (const b of g.b) if (inside(c, b.p) && (!best || b.a < best.a)) best = b;
       if (!best) { let bd = 30; for (const b of g.b) { const d = edgeDist(c, b.p); if (d < bd) { bd = d; best = b; } } }
       // the named site you were on (a hospital campus, say), for the title and captions
       let site = null; for (const a of g.a) if (inside(c, a.p) && (!site || a.a < site.a)) site = a;

@@ -37,6 +37,7 @@ How it reads the data:
 
 - **Floors.** Indoors, Timeline's fixes come from Wi-Fi, and Google stores an altitude for each access point. At this workplace those altitudes sit at a few fixed levels (ground, and about 8.4 m up for level 2), so each reading is matched to the nearest level and turned into a floor. It needs a fresh export: older imports didn't keep altitude.
 - **Positions.** A Wi-Fi fix is the access point's location, not yours, typically within 10–20 m. The map shows which part of which floor, not which room. Quick hops between nearby access points, or one stray reading from another floor, are smoothed out.
+- **The Mental Health Unit's own outline.** OpenStreetMap draws Cairns Hospital as one big outline, so the new unit (Jugarrbaajing, on the Lake Street and Kerwin Street corner) is traced into the app from aerial imagery: Esri World Imagery, checked against the Queensland Government's 2021 aerial photos, which show the lot still empty. Outside walls only, what anyone can see from above. It's used whenever a day's centre falls inside it, with or without the OpenStreetMap request.
 - **Streets and buildings.** The first time, it asks whether to fetch them from OpenStreetMap. Only the map area is sent, never the timeline, and the result is kept on the phone. Say no and you get plain parchment with a guessed outline of the building.
 
 Around the replay:
