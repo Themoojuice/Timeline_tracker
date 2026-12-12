@@ -46,6 +46,21 @@ Around the replay:
 - **Sound.** Off until you tap the speaker, then remembered. It's all made in the browser from noise and sine waves, with no audio files: footsteps, the quill writing each caption, a chime on the stairs, a bell at rostered finish and a stamp on the summary. **Save video** records the sound too when it's on.
 - **Closing.** ✕ or **Done** drains the ink back off the page (skipped if your phone asks for reduced motion).
 
+## Work area (your unit)
+
+A hospital is one big site, but the day that matters is the one in your unit. Under **Lines → Mark your unit** (or the workplace list in Settings), draw a loop around the unit on a flat plan of a recent day, where every ink pool is tagged with its floor, and give it a name. It counts on every floor: only where you are on the plan matters, not how high.
+
+From then on, wherever the raw readings reach (about the last month of each export):
+
+- **Arrived** is the first reading inside the unit and **left** is the last. The form never claims a minute the phone can't place you there.
+- A phone sitting still keeps repeating the unit's access point at a loose accuracy (often 100 m). Those repeats count as still being there; they never place you anywhere new.
+- A single reading at the very start or end, with the phone seen somewhere else in between, is treated as walking past the door and ignored.
+- If the next reading after you left is more than 10 minutes later, the line is marked ≈ and says when you left the unit (*between 16:15 and 16:26*, say).
+- If you stayed on site for 15 minutes or more after leaving the unit, the line says so (*still on site until 16:43, not counted*), so you can decide.
+- A stint with no readings inside the unit (a recall elsewhere on campus, say) is timed from the whole site and says so.
+
+Those notes show in the Lines panel and the export, never on the printed form. The replay outlines the unit in red on every floor, captions *into the MHU* and *left the MHU*, and its summary uses the same times as the form, plus how long you were actually inside.
+
 ## Sample day
 
 **Watch a sample day** on the front page, or the link [`#demo`](https://themoojuice.github.io/Timeline_tracker/#demo), plays a made-up registrar's made-up day at a made-up hospital, so anyone can see the replay before importing anything. Nothing in it is real: the town is invented and sits in open water in the Coral Sea, and it makes no network requests.

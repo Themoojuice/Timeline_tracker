@@ -29,6 +29,9 @@
   const hm = (t, off) => { const [h, m] = clockOf(t, off); return `${pad(h)}:${pad(m)}`; };
   const dur = ms => { const m = Math.max(0, Math.round(ms / 60000)); return `${Math.floor(m / 60)}:${pad(m % 60)}`; };
   const floorName = f => (f === 0 ? 'Level G' : `Level ${f}`);
+  // "the MHU", "the Mental Health Unit", "the work area", but "Ward 4B"
+  const NOUN_END = /\b(unit|ward|department|centre|center|clinic|area|office|block|building|wing|floor|room|suite|service|team|hub)$/i;
+  const the = n => (/^the\s/i.test(n) ? n : (/^[A-Z0-9&]{2,}$/.test(n) || /^[a-z]/.test(n) || NOUN_END.test(n)) ? `the ${n}` : n);
 
   /* ---------- turning fixes into a track ---------- */
   function build(D) {
@@ -203,11 +206,19 @@
     const unwarp = t => { if (t <= realA[0]) return 0; if (t >= realA[realA.length - 1]) return total; const i = search(realA, t); return lerp(playA[i], playA[i + 1], (t - realA[i]) / (realA[i + 1] - realA[i])); };
     const rate = p => { const i = search(playA, clamp(p, 0, total - 1e-6)); return (realA[i + 1] - realA[i]) / 1000 / (playA[i + 1] - playA[i]); };
 
+    /* the times the form uses: first in and last out of the work area when one is marked, else of the site */
+    const work = D.work && D.work.length === stints.length ? D.work.map(w => [w[0], w[1], !!w[2]]) : stints.map(([a, b]) => [a, b, false]);
+    const W0 = work[0][0], W1 = work[work.length - 1][1];
+    const zoneXY = D.zone && Array.isArray(D.zone.poly) && D.zone.poly.length >= 3 ? D.zone.poly.map(([la, ln]) => P(la, ln)) : null;
+    const zn = D.zone ? the(D.zone.name || 'work area') : '';
+
     /* moments worth a caption */
     const off = D.off, ev = [];
     const firstIn = K.find(k => k.raw && k.t < S0 && k.mode && k.mode !== 'still');
     if (hasIn) ev.push({ t: D.t0 + 1, text: firstIn && firstIn.mode === 'wheel' ? 'Rolling in' : 'On the way in' });
-    ev.push({ t: S0, text: `${hm(S0, off)} · arrived` });
+    const w0 = work[0];
+    if (w0[2] && w0[0] - S0 < 15 * 60000) ev.push({ t: w0[0], text: `${hm(w0[0], off)} · into ${zn}` });
+    else { ev.push({ t: S0, text: `${hm(S0, off)} · arrived` }); if (w0[2]) ev.push({ t: w0[0], text: `${hm(w0[0], off)} · into ${zn}` }); }
     const edgeOf = t => stints.some(([a, b]) => t >= a && t <= b && (t - a < 12 * 60000 || b - t < 12 * 60000));
     for (const m of moves) {
       const tm = (m.m0 + m.m1) / 2;
@@ -218,7 +229,11 @@
     }
     stints.forEach(([a, b], j) => { if (j > 0) ev.push({ t: a, text: `${hm(a, off)} · back on site` }); if (j + 1 < stints.length) ev.push({ t: b, text: `${hm(b, off)} · left` }); });
     if (re != null && re > S0 && re < E1) ev.push({ t: re, text: `${hm(re, off)} · rostered finish`, red: true, bell: true });
-    ev.push({ t: E1, text: `${hm(E1, off)} · left${D.otMins ? ` · ${dur(D.otMins * 60000)} overtime` : ''}`, red: !!D.otMins });
+    const wl = work[work.length - 1], otTxt = D.otMins ? ` · ${dur(D.otMins * 60000)} overtime` : '';
+    if (wl[2]) {
+      ev.push({ t: wl[1], text: `${hm(wl[1], off)} · left ${zn}${otTxt}`, red: !!D.otMins });
+      if (E1 - wl[1] >= 15 * 60000) ev.push({ t: E1, text: `${hm(E1, off)} · off site` });
+    } else ev.push({ t: E1, text: `${hm(E1, off)} · left${otTxt}`, red: !!D.otMins });
     ev.sort((p, q) => p.t - q.t);
     ev.forEach(e => { e.p = unwarp(e.t); });
 
@@ -229,16 +244,19 @@
       const d = K[i + 1].t - k.t; if (k.spot.out) outTime += d; else floorTime.set(k.spot.z, (floorTime.get(k.spot.z) || 0) + d);
     }
     const maxFloor = Math.max(0, ...realFloors);
+    // time actually spent inside the work area
+    let zoneTime = 0;
+    if (zoneXY) for (let i = 0; i + 1 < K.length; i++) { const k = K[i]; if (k.mode === 'still' && k.spot && !k.spot.out && inside([k.spot.x, k.spot.y], zoneXY)) zoneTime += K[i + 1].t - k.t; }
     const otSoFar = t => {
       let m = 0;
-      for (const [a, b] of stints) {
+      for (const [a, b] of work) {
         if (re != null) m += Math.max(0, Math.min(b, t) - Math.max(a, re));
         if (D.countEarly && D.rs != null) m += Math.max(0, Math.min(b, t, D.rs) - a);
       }
       return m;
     };
     return { P, fx, spots: spots.filter(s => !s.noise), stays, centre, K, moves, posAt, warp, unwarp, rate, total, ev, floorTime, outTime,
-      floors: maxFloor + 1, hasFloors: D.floorBase != null && maxFloor > 0, otSoFar, S0, E1, edgeOf };
+      floors: maxFloor + 1, hasFloors: D.floorBase != null && maxFloor > 0, otSoFar, S0, E1, edgeOf, work, W0, W1, zoneXY, zoneTime, zn };
   }
 
   /* ---------- the map of the area, from OpenStreetMap ---------- */
@@ -503,6 +521,16 @@
 .dm.gated .dm-play, .dm.gated .dm-bar input { visibility: hidden; }
 .dm.draining .dm-bar, .dm.draining .dm-end, .dm.draining .dm-x, .dm.draining .dm-note, .dm.draining .dm-gate { opacity: 0; transition: opacity .2s; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .dm .dm-mic.listening { animation: none; outline: 3px solid rgba(143,42,27,.6); } }
+.dm input[type=text] { -webkit-user-select: text; user-select: text; }
+.dm button:disabled { opacity: .45; cursor: default; }
+.dm.zone .dm-bar, .dm.zone .dm-end, .dm.zone .dm-gate { display: none !important; }
+.dm .dm-zone { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 16px calc(14px + env(safe-area-inset-bottom)); background: rgba(246,236,212,.97); border-top: 1.5px solid rgba(52,36,20,.3); display: flex; flex-direction: column; gap: 10px; font: 15px/1.4 system-ui, sans-serif; color: #34240f; }
+.dm .dm-zone > * { max-width: 560px; width: 100%; margin: 0 auto; }
+.dm .dm-ztip { margin: 0; font-size: 14px; }
+.dm .dm-zname { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.dm .dm-zname input { flex: 1; min-width: 0; min-height: 44px; border-radius: 10px; border: 1.5px solid rgba(52,36,20,.45); background: #fffaf0; padding: 0 12px; font: 16px system-ui, sans-serif; color: #34240f; }
+.dm .dm-zone .row { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+.dm.draining .dm-zone { opacity: 0; transition: opacity .2s; pointer-events: none; }
 .dm [hidden] { display: none !important; }`;
     document.head.appendChild(s);
     if (!document.querySelector('link[data-dm-font]')) {
@@ -523,7 +551,8 @@
       <div class="dm-end" hidden><button type="button" class="dm-replay">↺ Replay</button><button type="button" class="dm-save">Save video</button><button type="button" class="primary dm-done"></button></div>
       <div class="dm-gate" hidden><div class="row"><button type="button" class="primary dm-mic" hidden></button><button type="button" class="dm-open">Open the map</button></div><p class="dm-hint" aria-live="polite"></p></div>
       <div class="dm-bar"><button class="dm-play" type="button" aria-label="Pause">❚❚</button><input type="range" min="0" max="1000" value="0" aria-label="Replay position"><button class="dm-icon dm-snd" type="button" aria-pressed="false" aria-label="Sound"></button><button class="dm-icon dm-tilt" type="button" aria-pressed="false" aria-label="Tilt the phone to look around" hidden>${ICON_TILT}</button></div>
-      <div class="dm-card" hidden></div>`;
+      <div class="dm-card" hidden></div>
+      <div class="dm-zone" hidden><p class="dm-ztip" aria-live="polite"></p><label class="dm-zname">Name <input type="text" maxlength="28" placeholder="e.g. MHU" autocomplete="off" spellcheck="false"></label><div class="row"><button type="button" class="dm-zclear" hidden>Remove</button><button type="button" class="dm-zredo" hidden>Redraw</button><button type="button" class="primary dm-zsave" disabled>Save</button></div></div>`;
     root.querySelector('.dm-done').textContent = opts.doneText || 'Done';
     document.body.appendChild(root);
     const cv = root.querySelector('canvas'), ctx = cv.getContext('2d');
@@ -546,12 +575,20 @@
     // looking around: the phone's tilt (dev) plus a finger or mouse drag, eased into look
     const look = { yaw: 0, pitch: 0 }, dev = { yaw: 0, pitch: 0 }, drag = { on: false, id: null, x: 0, y: 0, yaw: 0, pitch: 0, y0: 0, p0: 0, moved: false };
     let tiltOn = false, tiltBase = null;
+    // marking the work area: a flat plan of the building with every ink pool from the day, and a loop drawn round the unit
+    const zoneMode = opts.mode === 'zone';
+    const toXY = L => L.map(([la, ln]) => T.P(la, ln));
+    const zEdit = { poly: zoneMode && opts.zone && opts.zone.poly ? toXY(opts.zone.poly) : null, stroke: null, id: null, panelH: 0 };
+    let zoneW = null;   // the saved work area, wobbled, for drawing on every floor of the replay
+    const spotTime = new Map();
+    for (let i = 0; i + 1 < T.K.length; i++) { const k = T.K[i]; if (k.mode === 'still' && k.spot) spotTime.set(k.spot, (spotTime.get(k.spot) || 0) + T.K[i + 1].t - k.t); }
 
     function resize() {
       W = root.clientWidth; H = root.clientHeight; dpr = Math.min(2.5, window.devicePixelRatio || 1);
       cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
       paper = parchment(W, H, dpr); fitCache = null;
       const e = $('.dm-end'), was = e.hidden; e.style.visibility = 'hidden'; e.hidden = false; endH = e.offsetHeight || 44; e.hidden = was; e.style.visibility = '';
+      if (zoneMode) zEdit.panelH = $('.dm-zone').offsetHeight || 170;
       seek(p, true); draw();
     }
 
@@ -633,7 +670,7 @@
     const cam = { x: 0, y: 0, s: 1, tilt: 0, rot: 0 };
     let fitCache = null;
     let outroLift = 0;
-    const top = () => 96, bottom = () => 150 + outroLift;
+    const top = () => 96, bottom = () => (zoneMode ? zEdit.panelH + 14 : 150 + outroLift);
     function view(tilt) {
       // the building, stacked into floors when tilted, filling the space between the header and the controls
       const sq = 1 - 0.48 * tilt, stack = NF > 1 ? 1 + 0.62 * (NF - 1) * tilt : 1;
@@ -815,6 +852,18 @@
         });
         ctx.restore();
       }
+      if (zoneW && !zoneMode) {
+        // the work area, the same footprint on every floor
+        ctx.save(); poly(zoneW, z, true); ctx.fillStyle = red(0.09 * a); ctx.fill();
+        ctx.setLineDash([6, 4]); ctx.strokeStyle = red((active ? 0.85 : 0.6) * Math.max(a, 0.4)); ctx.lineWidth = active ? 1.9 : 1.4; ctx.stroke(); ctx.restore();
+        if (f === NF - 1) {
+          let tx = 0, ty = Infinity; for (const [x, y] of T.zoneXY) { const sy = Y(x, y, z); if (sy < ty) { ty = sy; tx = X(x, y); } }
+          ctx.save(); ctx.globalAlpha = Math.max(a, 0.5); ctx.font = `italic 14px ${FONT}`; ctx.fillStyle = red(0.9); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+          const label = D.zone.name || 'Work area', lw = ctx.measureText(label).width;
+          ctx.fillText(label, clamp(tx, lw / 2 + 8, W - lw / 2 - 8), clamp(ty - 7, top() + 8, H));
+          ctx.restore();
+        }
+      }
       if (cam.tilt > 0.3 && NF > 1) {
         // label at the left-most corner
         let lx = Infinity, ly = 0;
@@ -917,7 +966,7 @@
       const minsOf = t => { const [a, b] = clockOf(t, off); return a * 60 + b; };
       if (D.rs != null && D.re != null) {
         ctx.strokeStyle = ink(0.25); ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(cx, cy, R - 4, ang(minsOf(D.rs)), ang(minsOf(D.re))); ctx.stroke();
-        if (r > D.re) { ctx.strokeStyle = red(0.85); ctx.beginPath(); ctx.arc(cx, cy, R - 4, ang(minsOf(D.re)), ang(minsOf(Math.min(r, T.E1)))); ctx.stroke(); }
+        if (r > D.re && T.W1 > D.re) { ctx.strokeStyle = red(0.85); ctx.beginPath(); ctx.arc(cx, cy, R - 4, ang(minsOf(D.re)), ang(minsOf(Math.min(r, T.W1)))); ctx.stroke(); }
       }
       ctx.strokeStyle = ink(0.6); ctx.lineWidth = 1;
       for (let i = 0; i < 12; i++) { const a = i / 12 * Math.PI * 2; ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * (R - 9), cy + Math.sin(a) * (R - 9)); ctx.lineTo(cx + Math.cos(a) * (R - 12), cy + Math.sin(a) * (R - 12)); ctx.stroke(); }
@@ -981,8 +1030,9 @@
     }
     function cardLines() {
       const lines = [];
-      lines.push([`Arrived ${hm(T.S0, D.off)} · left ${hm(T.E1, D.off)}`, 16]);
-      lines.push([`On site ${dur(D.stints.reduce((s, [x, y]) => s + y - x, 0))}`, 16]);
+      lines.push([`Arrived ${hm(T.W0, D.off)} · left ${hm(T.W1, D.off)}`, 16]);
+      const onSite = dur(T.work.reduce((s, [x, y]) => s + y - x, 0));
+      lines.push([T.zoneXY && T.zoneTime >= 60000 ? `On site ${onSite} · in ${T.zn} ${dur(T.zoneTime)}` : `On site ${onSite}`, 16]);
       if (T.hasFloors) {
         const parts = [...T.floorTime].filter(([, v]) => v >= 60000).sort((x, y) => x[0] - y[0]).map(([f, v]) => `${floorName(f)} ${dur(v)}`);
         if (parts.length) lines.push([parts.join(' · '), 15]);
@@ -1007,8 +1057,64 @@
       ctx.restore();
     }
 
+    // the plan for marking the work area: flat, turned like the replay, fitted to the building and its ink pools
+    function zoneCam() {
+      const rot = bld.rot, c2 = Math.cos(rot), s2 = Math.sin(rot);
+      const key = `${W}x${H}x${zEdit.panelH}`; if (zEdit.fit === key) return; zEdit.fit = key;
+      const saved = opts.zone && opts.zone.poly ? toXY(opts.zone.poly) : [];
+      const pts = bld.p.concat(T.spots.filter(s => !s.out && (spotTime.get(s) || 0) >= 60000).map(s => [s.x, s.y]), saved);
+      let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
+      for (const [x, y] of pts) { const rx = x * c2 - y * s2, ry = x * s2 + y * c2; minx = Math.min(minx, rx); maxx = Math.max(maxx, rx); miny = Math.min(miny, ry); maxy = Math.max(maxy, ry); }
+      const mx = (minx + maxx) / 2, my = (miny + maxy) / 2;
+      cam.x = mx * c2 + my * s2; cam.y = -mx * s2 + my * c2; cam.rot = rot; cam.tilt = 0;
+      cam.s = clamp(Math.min((W - 48) / Math.max(30, maxx - minx + 24), (H - top() - bottom() - 30) / Math.max(30, maxy - miny + 24)), 0.05, 14);
+    }
+    const toWorld = (sx, sy) => { const u = (sx - W / 2) / cam.s, v = (cyS - sy) / cam.s; return [cam.x + u * pc + v * ps, cam.y - u * ps + v * pc]; };
+    function zonePaint() {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.drawImage(paper, 0, 0, W, H);
+      zoneCam(); prep();
+      ground(1);
+      plate(0, false, 1);
+      // every ink pool from the day, all floors flattened onto one plan, each tagged with its floor
+      for (const s of T.spots) {
+        const ms = spotTime.get(s) || 0; if (s.out || ms < 60000) continue;
+        const mins = ms / 60000, r = clamp(Math.sqrt(mins) * 2.1, 4, 46), sx = X(s.x, s.y), sy = Y(s.x, s.y, 0);
+        const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, r);
+        g.addColorStop(0, ink(0.36)); g.addColorStop(0.55, ink(0.16)); g.addColorStop(1, ink(0));
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
+        if (T.hasFloors) {
+          ctx.save(); ctx.fillStyle = 'rgba(247,238,214,0.92)'; ctx.strokeStyle = ink(0.7); ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.arc(sx, sy, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.font = `12px ${FONT}`; ctx.fillStyle = ink(0.95); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(s.z === 0 ? 'G' : String(s.z), sx, sy + 0.5);
+          ctx.restore();
+        }
+        if (mins >= 30) { ctx.font = `italic 12px ${FONT}`; ctx.fillStyle = ink(0.8); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(dur(ms), sx + 11, sy + 11); }
+      }
+      // the area as it stands
+      if (zEdit.poly) {
+        poly(zEdit.poly, 0, true); ctx.fillStyle = red(0.13); ctx.fill(); ctx.strokeStyle = red(0.9); ctx.lineWidth = 2.2; ctx.stroke();
+        const nm = $('.dm-zname input').value.trim();
+        if (nm) {
+          let tx = 0, ty = Infinity; for (const [x, y] of zEdit.poly) { const sy2 = Y(x, y, 0); if (sy2 < ty) { ty = sy2; tx = X(x, y); } }
+          ctx.font = `italic 15px ${FONT}`; ctx.fillStyle = red(0.95); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.fillText(nm, clamp(tx, 50, W - 50), ty - 8);
+        }
+      }
+      // the loop being drawn, in red ink
+      if (zEdit.stroke && zEdit.stroke.length > 1) {
+        ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = red(0.9); ctx.lineWidth = 3;
+        ctx.beginPath(); zEdit.stroke.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); ctx.restore();
+      }
+      // header
+      ctx.save(); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = ink(0.92); ctx.font = `italic 21px ${FONT}`; ctx.fillText('Mark your work area', 64, 34);
+      ctx.font = `15px ${FONT}`; ctx.fillStyle = ink(0.75); ctx.fillText(`${(bld && bld.name) || (geo && geo.siteName) || 'Work'} · ${D.title}`, 64, 54);
+      ctx.font = `italic 13px ${FONT}`; ctx.fillStyle = ink(0.65); ctx.fillText(T.hasFloors ? 'Ink pools show where your phone sat; the letter is the floor.' : 'Ink pools show where your phone sat.', 64, 76);
+      ctx.restore();
+    }
     function draw() {
       if (!W) return;
+      if (zoneMode) { zonePaint(); return; }
       // looking around nudges the camera for this frame only; the replay's own camera carries on underneath
       const baseRot = cam.rot, baseTilt = cam.tilt;
       cam.rot = baseRot + look.yaw; cam.tilt = clamp(baseTilt + look.pitch, 0, 1.15);
@@ -1241,6 +1347,59 @@
       setTimeout(() => { if (!closed) passGate('voice'); }, 650);
     }
 
+    /* marking the work area */
+    function simplify(pts, tol) {
+      if (pts.length < 3) return pts;
+      const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+      const stack = [[0, pts.length - 1]];
+      while (stack.length) {
+        const [a, b] = stack.pop(); let best = -1, bd = tol;
+        const [ax, ay] = pts[a], [bx, by] = pts[b], L = hyp(bx - ax, by - ay) || 1e-9;
+        for (let i = a + 1; i < b; i++) { const d = Math.abs((bx - ax) * (ay - pts[i][1]) - (ax - pts[i][0]) * (by - ay)) / L; if (d > bd) { bd = d; best = i; } }
+        if (best > 0) { keep[best] = 1; stack.push([a, best], [best, b]); }
+      }
+      return pts.filter((_, i) => keep[i]);
+    }
+    const polyArea = P2 => Math.abs(P2.reduce((s, [x, y], i) => { const [x2, y2] = P2[(i + 1) % P2.length]; return s + x * y2 - x2 * y; }, 0)) / 2;
+    function zoneTip() {
+      const tip = $('.dm-ztip');
+      if (!zEdit.poly) { tip.textContent = T.hasFloors ? 'Draw a loop around your unit with your finger or mouse. It counts on every floor.' : 'Draw a loop around your unit with your finger or mouse.'; return; }
+      const per = new Map();
+      for (const s of T.spots) { const ms = spotTime.get(s) || 0; if (!s.out && ms >= 60000 && inside([s.x, s.y], zEdit.poly)) per.set(s.z, (per.get(s.z) || 0) + ms); }
+      tip.textContent = per.size
+        ? `Inside it on ${D.title}: ${[...per].sort((a, b) => a[0] - b[0]).map(([f, ms]) => `${floorName(f)} ${dur(ms)}`).join(' · ')}. Arrival and departure will be timed from here.`
+        : 'Nothing from this day falls inside that loop. Draw around the ink pools where you work.';
+    }
+    function zoneSync() {
+      $('.dm-zsave').disabled = !zEdit.poly; $('.dm-zredo').hidden = !zEdit.poly; $('.dm-zclear').hidden = !(opts.zone && opts.zone.poly);
+      zoneTip();
+    }
+    function enterZone() {
+      root.classList.add('zone'); const pnl = $('.dm-zone'); pnl.hidden = false;
+      $('.dm-zname input').value = (opts.zone && opts.zone.name) || '';
+      zoneSync(); resize();
+    }
+    function zoneFinish() {
+      const st = zEdit.stroke; zEdit.stroke = null;
+      if (!st || st.length < 6) return;
+      let pts = simplify(st.map(([x, y]) => toWorld(x, y)), 0.8);
+      if (pts.length > 3 && hyp(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 1.5) pts = pts.slice(0, -1);
+      if (pts.length < 3 || polyArea(pts) < 20) { $('.dm-ztip').textContent = 'That was too small to be an area. Draw a loop around your unit.'; return; }
+      zEdit.poly = pts; zoneSync();
+    }
+    function zoneSave() {
+      if (!zEdit.poly) return;
+      const lat0 = D.site.lat, lng0 = D.site.lng, kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110574;
+      const poly2 = zEdit.poly.map(([x, y]) => [+(lat0 + y / ky).toFixed(6), +(lng0 + x / kx).toFixed(6)]);
+      const name = $('.dm-zname input').value.trim().replace(/\s+/g, ' ').slice(0, 28) || 'Work area';
+      if (opts.onSaveZone) opts.onSaveZone({ name, poly: poly2 });
+      close();
+    }
+    $('.dm-zsave').addEventListener('click', zoneSave);
+    $('.dm-zredo').addEventListener('click', () => { zEdit.poly = null; zoneSync(); });
+    $('.dm-zclear').addEventListener('click', () => { if (opts.onSaveZone) opts.onSaveZone(null); close(); });
+    $('.dm-zname input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); zoneSave(); } });
+
     /* tilting the phone, or dragging, to look around */
     const DOE = window.DeviceOrientationEvent, coarse = !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
     const needPerm = !!(DOE && typeof DOE.requestPermission === 'function');
@@ -1284,9 +1443,21 @@
       }
       tiltOn = true; tiltBase = null; syncUI();
     });
-    cv.addEventListener('pointerdown', e => { drag.on = true; drag.id = e.pointerId; drag.x = e.clientX; drag.y = e.clientY; drag.y0 = drag.yaw; drag.p0 = drag.pitch; drag.moved = false; });
+    cv.addEventListener('pointerdown', e => {
+      if (!zoneMode) return;
+      zEdit.id = e.pointerId; zEdit.stroke = [[e.clientX - root.getBoundingClientRect().left, e.clientY - root.getBoundingClientRect().top]];
+      try { cv.setPointerCapture(e.pointerId); } catch (er) { /* fine without capture */ }
+    });
     cv.addEventListener('pointermove', e => {
-      if (!drag.on || e.pointerId !== drag.id) return;
+      if (!zoneMode || !zEdit.stroke || e.pointerId !== zEdit.id) return;
+      const rb = root.getBoundingClientRect(), x = e.clientX - rb.left, y = e.clientY - rb.top, lp = zEdit.stroke[zEdit.stroke.length - 1];
+      if (hyp(x - lp[0], y - lp[1]) >= 3) zEdit.stroke.push([x, y]);
+    });
+    const zoneUp = e => { if (zoneMode && e.pointerId === zEdit.id) zoneFinish(); };
+    cv.addEventListener('pointerup', zoneUp); cv.addEventListener('pointercancel', e => { if (zoneMode && e.pointerId === zEdit.id) zEdit.stroke = null; });
+    cv.addEventListener('pointerdown', e => { if (zoneMode) return; drag.on = true; drag.id = e.pointerId; drag.x = e.clientX; drag.y = e.clientY; drag.y0 = drag.yaw; drag.p0 = drag.pitch; drag.moved = false; });
+    cv.addEventListener('pointermove', e => {
+      if (zoneMode || !drag.on || e.pointerId !== drag.id) return;
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (!drag.moved) { if (hyp(dx, dy) < 8) return; drag.moved = true; try { cv.setPointerCapture(e.pointerId); } catch (er) { /* fine without capture */ } }
       drag.yaw = clamp(drag.y0 + dx * 0.006, -0.9, 0.9); drag.pitch = clamp(drag.p0 + dy * 0.004, -0.45, 0.45);
@@ -1307,12 +1478,14 @@
     $('.dm-bar input').addEventListener('input', e => { if (recorder) return; pause(); seek(+e.target.value / 1000 * TOTAL); draw(); });
     cv.addEventListener('click', () => {
       if (drag.moved) { drag.moved = false; return; }      // that was a drag, not a tap
-      if (recorder || drainAt) return;
+      if (recorder || drainAt || zoneMode) return;
       if (gated) { passGate('tap'); return; }
       if (p < INTRO && playing) { seek(INTRO); return; }
       playing ? pause() : play();
     });
     root.addEventListener('keydown', e => {
+      if (e.target.matches && e.target.matches('input[type=text]')) { if (e.key === 'Escape') requestClose(); return; }
+      if (zoneMode) { if (e.key === 'Escape') requestClose(); return; }
       if (e.key === 'Escape') requestClose();
       else if (gated && (e.key === 'Enter' || e.key === ' ') && !e.target.closest('button')) { e.preventDefault(); passGate('tap'); }
       else if (e.key === ' ' && !gated) { e.preventDefault(); playing ? pause() : play(); }
@@ -1342,7 +1515,10 @@
       }
       if (closed) return;
       if (D.noAlt) { note('Import a fresh Timeline export to see which floor you were on.'); setTimeout(() => note(''), 6000); }
-      setGeo(osm); fitCache = null; reset(); p = 0; draw();
+      setGeo(osm); fitCache = null; reset(); p = 0;
+      if (T.zoneXY) zoneW = wobble(T.zoneXY.concat([T.zoneXY[0]]), 31, 0.35, 2);
+      if (zoneMode) { enterZone(); raf = requestAnimationFrame(frame); root.tabIndex = -1; root.focus({ preventScroll: true }); return; }
+      draw();
       if (opts.at != null) { seek(opts.at); }
       if (opts.gate === false || opts.at != null || opts.paused) { if (!opts.paused) play(); else syncUI(); }
       else showGate();
@@ -1350,9 +1526,9 @@
       root.tabIndex = -1; root.focus({ preventScroll: true });
     }
     begin();
-    return { close, requestClose, seek: t => { passGate('api'); seek(t); draw(); }, total: TOTAL, pause, play: () => (gated ? passGate('tap') : play()), _T: T, get p() { return p; },
+    return { close, requestClose, seek: t => { passGate('api'); seek(t); draw(); }, total: TOTAL, _proj: (x, y, z = 0) => [X(x, y), Y(x, y, z)], pause, play: () => (gated ? passGate('tap') : play()), _T: T, get p() { return p; },
       _dbg: () => ({ W, H, NF, bld: bld && { w: bld.w, d: bld.d, cx: bld.cx, cy: bld.cy, rot: bld.rot, part: !!bld.part, n: bld.p.length }, cam: Object.assign({}, cam), view: view(1),
-        gated, playing, oath: Object.assign({}, oath), look: Object.assign({}, look), dev: Object.assign({}, dev), tiltOn, soundOn, sounds: Object.assign({}, Sound.count), audio: Sound.state(), draining: !!drainAt, listening: !!speech }) };
+        gated, playing, zone: zoneMode ? { poly: zEdit.poly, drawing: !!zEdit.stroke } : null, oath: Object.assign({}, oath), look: Object.assign({}, look), dev: Object.assign({}, dev), tiltOn, soundOn, sounds: Object.assign({}, Sound.count), audio: Sound.state(), draining: !!drainAt, listening: !!speech }) };
   }
 
   window.DayMap = { open, build };

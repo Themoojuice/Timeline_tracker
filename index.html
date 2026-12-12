@@ -150,6 +150,9 @@ footer { color: var(--muted); font-size: 13px; margin-top: 20px; }
 .lines .lsum .ot { color: var(--ink); margin-left: auto; }
 .lines li.off .lsum { opacity: .55; }
 .lines li.open .lsum { color: var(--accent); }
+.lines .lsum .linfo { flex-basis: 100%; font-size: 12.5px; color: var(--muted); font-style: normal; }
+.linkbtn { background: none; border: 0; padding: 0; min-height: 0; color: var(--accent); text-decoration: underline; font: inherit; cursor: pointer; display: inline; }
+.lines .zone-tip .linkbtn { margin-left: 4px; }
 .lines .led { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; padding: 2px 0 14px; }
 .lines .led label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
 .lines .led label.wide { grid-column: 1 / -1; }
@@ -339,6 +342,7 @@ footer { color: var(--muted); font-size: 13px; margin-top: 20px; }
     <ul id="lineList"></ul>
     <div class="lines-foot"><button id="addLine" type="button">+ Add a line</button><span class="lines-total" id="linesTotal"></span></div>
     <p class="lines-tip" id="linesNote"></p>
+    <p class="lines-tip zone-tip" id="zoneTip"></p>
   </section>
   <p class="fv-tip" id="fvTip">The form is editable too: tap or click a cell. Everything saves on this device.</p>
   <div class="paper-wrap" id="paperWrap"><div id="paper"></div></div>
@@ -572,7 +576,7 @@ function renderSites() {
     return `<li>
       <input type="checkbox" data-i="${i}" ${c.on ? 'checked' : ''} aria-label="Count ${esc(c.label)} as work">
       <input type="text" data-i="${i}" value="${esc(c.label)}" aria-label="Name for this place">
-      <div class="meta">${Math.round(c.day / 60)} weekday hours over ${c.days.size} days · ${span} · <a href="${map}" target="_blank" rel="noopener">map</a>${c.isWorkGuess ? '<span class="tag">Google: work</span>' : ''}</div>
+      <div class="meta">${Math.round(c.day / 60)} weekday hours over ${c.days.size} days · ${span} · <a href="${map}" target="_blank" rel="noopener">map</a>${c.isWorkGuess ? '<span class="tag">Google: work</span>' : ''}${c.on && state.raw.length ? (z => ` · <button type="button" class="linkbtn" data-zone-site="${i}">${z ? `work area: ${esc(z.name)}` : 'mark your unit'}</button>`)(zoneFor(c)) : ''}</div>
     </li>`;
   }).join('');
   const on = state.clusters.filter(c => c.on).map(c => c.label);
@@ -676,6 +680,67 @@ function refineDeparture(site, tv) {
 }
 function sharpenOn() { return store.get('tos.sharpen', true) && state.raw.length > 0; }
 
+/* ---------- work area: the unit inside a big site that the day is timed from ----------
+   Saved as [{ lat, lng (the workplace it belongs to), name, poly: [[lat, lng], ...] }]. It counts on every floor:
+   only where the phone is on the plan matters, not how high. Arrival is the first reading inside it and departure
+   the last, so the form never claims a minute the phone can't place you there. */
+const ZONE_GAP_MS = 10 * 60000;   // a crossing with no reading for longer than this either side is marked approximate
+const ZONE_NOUN = /\b(unit|ward|department|centre|center|clinic|area|office|block|building|wing|floor|room|suite|service|team|hub)$/i;
+const theZone = n => (/^the\s/i.test(n) ? n : (/^[A-Z0-9&]{2,}$/.test(n) || /^[a-z]/.test(n) || ZONE_NOUN.test(n)) ? `the ${n}` : n);
+const rawZones = () => store.get('tos.zones', []).filter(z => z && Array.isArray(z.poly) && z.poly.length >= 3);
+function pointInPoly(x, y, P) {
+  let c = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [xi, yi] = P[i], [xj, yj] = P[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; }
+  return c;
+}
+function zoneFor(site) {
+  if (!site) return null;
+  const z = rawZones().find(q => distM(q, site) <= CLUSTER_M); if (!z) return null;
+  const kx = 111320 * Math.cos(z.lat * Math.PI / 180), ky = 110574, xy = (la, ln) => [(ln - z.lng) * kx, (la - z.lat) * ky];
+  const P = z.poly.map(([la, ln]) => xy(la, ln));
+  return { name: z.name || 'Work area', poly: z.poly, has: q => { const [x, y] = xy(q[1], q[2]); return pointInPoly(x, y, P); } };
+}
+function saveZone(site, z) {
+  const all = rawZones().filter(q => distM(q, site) > CLUSTER_M);
+  if (z) all.push({ lat: site.lat, lng: site.lng, name: z.name, poly: z.poly });
+  store.set('tos.zones', all);
+}
+// readings good enough to place you inside a unit: Wi-Fi and network fixes within 40 m, GPS within 25 m
+const zoneGood = q => (q[3] || 99) <= (q[5] === 'G' ? 25 : 40);
+function zoneTimes(z, a, b) {
+  const R = state.raw, idx = [];
+  for (let i = rawIndex(a); i < R.length && R[i][0] <= b; i++) idx.push(i);
+  // the unit's access points, from readings sharp enough to trust
+  const aps = [];
+  for (const i of idx) { const q = R[i]; if (zoneGood(q) && z.has(q) && !aps.some(ap => distM(ap, { lat: q[1], lng: q[2] }) <= 3)) aps.push({ lat: q[1], lng: q[2] }); }
+  if (!aps.length) return null;
+  // A phone sitting still keeps repeating the last access point with a loose accuracy (often 100 m). Repeating one
+  // of the unit's own access points means you're still there; it never places you anywhere new.
+  const isIn = q => z.has(q) && (zoneGood(q) || ((q[3] || 999) <= 150 && aps.some(ap => distM(ap, { lat: q[1], lng: q[2] }) <= 3)));
+  const isOut = q => zoneGood(q) && !z.has(q);
+  const ins = idx.filter(i => isIn(R[i]));
+  // A lone reading at either end, with the phone seen elsewhere in between, is passing the door rather than a visit.
+  const seenElsewhere = (i, j) => { let n = 0; for (let k = i + 1; k < j; k++) if (isOut(R[k])) n++; return n >= 2; };
+  while (ins.length >= 2 && R[ins[1]][0] - R[ins[0]][0] > 20 * 60000 && seenElsewhere(ins[0], ins[1])) ins.shift();
+  while (ins.length >= 2 && R[ins[ins.length - 1]][0] - R[ins[ins.length - 2]][0] > 20 * 60000 && seenElsewhere(ins[ins.length - 2], ins[ins.length - 1])) ins.pop();
+  if (ins.length < 2) return null;
+  const fi = ins[0], la = ins[ins.length - 1];
+  let pi = fi - 1; while (pi >= 0 && !zoneGood(R[pi])) pi--;
+  let ni = la + 1; while (ni < R.length && !zoneGood(R[ni])) ni++;
+  return { in: R[fi][0], out: R[la][0], inPrev: pi >= 0 ? R[pi][0] : null, outNext: ni < R.length ? R[ni][0] : null };
+}
+// what a line says about how it was timed (shown in the Lines panel and the export, never printed on the form)
+function zoneNotes(k, st) {
+  const m = tp => hm(minsFromMidnight(k, tp));
+  if (st.zoneMiss) return [`no readings inside ${theZone(st.zoneMiss)}: timed from the whole site`];
+  if (!st.zone) return [];
+  const n = theZone(st.zone.name), out = [`timed from ${n}`];
+  if (st.zone.outNext != null && st.zone.outNext - st.e.t > ZONE_GAP_MS) out.push(`left ${n} between ${m(st.e)} and ${m({ t: st.zone.outNext, off: st.e.off })}`);
+  if (st.siteE && st.siteE.t - st.e.t >= 15 * 60000) out.push(`still on site until ${m(st.siteE)}, not counted`);
+  if (st.siteS && st.s.t - st.siteS.t >= 15 * 60000) out.push(`on site from ${m(st.siteS)}`);
+  return out;
+}
+
 // when the roster says the day containing this moment ends (epoch ms), or null on a day off
 function rosterEndAt(tp) {
   const k = keyOf(local(tp)), wd = (keyToDate(k).getUTCDay() + 6) % 7, r = rosterFor(k)[wd];
@@ -733,6 +798,25 @@ function computeDays() {
       const d = st.dataEnds ? null : refineDeparture(st.lastSite, st.e.t); if (d) { st.e = { t: d, off: st.e.off }; st.sharpE = true; }
     }
   }
+  // a work area times each stint from the first reading inside it to the last (any floor)
+  if (state.raw.length) {
+    const zs = new Map();
+    stints.forEach((st, i) => {
+      const site = st.firstSite;
+      if (!zs.has(site)) zs.set(site, zoneFor(site));
+      const z = zs.get(site); if (!z) return;
+      const prev = stints[i - 1], next = stints[i + 1];
+      const a = Math.max(Math.min(st.s.t, st.timelineS.t) - 20 * 60000, prev ? (prev.siteE || prev.e).t + 1 : -Infinity);
+      const b = Math.min(Math.max(st.e.t, st.timelineE.t) + 20 * 60000, next ? Math.min(next.s.t, next.timelineS.t) - 1 : Infinity);
+      // only days the raw readings cover: before them there's nothing to place you in the unit
+      if (!state.raw.length || state.raw[0][0] > st.s.t || state.raw[state.raw.length - 1][0] < st.s.t) return;
+      const zt = zoneTimes(z, a, b);
+      if (!zt) { st.zoneMiss = z.name; return; }
+      st.siteS = st.s; st.siteE = st.e;
+      st.s = { t: zt.in, off: st.s.off }; st.e = { t: zt.out, off: st.e.off };
+      st.zone = { name: z.name, inPrev: zt.inPrev, outNext: zt.outNext };
+    });
+  }
   const days = new Map();
   for (const st of stints) {
     const k = keyOf(local(st.s));
@@ -757,9 +841,10 @@ function dayRow(k) {
   row.inMin = minsFromMidnight(k, first.s);
   row.outMin = minsFromMidnight(k, last.e);
   row.onSite = stints.reduce((t, s) => t + minsFromMidnight(k, s.e) - minsFromMidnight(k, s.s), 0);
-  row.inEst = first.before >= DATA_GAP_MIN && !first.sharpS;
-  row.outEst = (last.after >= DATA_GAP_MIN || last.dataEnds) && !last.sharpE;
+  row.inEst = first.zone ? first.zone.inPrev == null || first.s.t - first.zone.inPrev > ZONE_GAP_MS : first.before >= DATA_GAP_MIN && !first.sharpS;
+  row.outEst = last.zone ? !!last.dataEnds || last.zone.outNext == null || last.zone.outNext - last.e.t > ZONE_GAP_MS : (last.after >= DATA_GAP_MIN || last.dataEnds) && !last.sharpE;
   row.sharp = !!(first.sharpS || last.sharpE);
+  row.zone = (stints.find(s => s.zone) || {}).zone || null;
   // on-site intervals for the timeline: each stint minus its off-site gaps
   for (const st of stints) {
     let cur = minsFromMidnight(k, st.s);
@@ -783,6 +868,7 @@ function dayRow(k) {
   if (last.dataEnds) notes.push('location data ends here: export again later for the finish time');
   else if (row.outEst) notes.push(`no location data${gapText(last.after)} after leaving`);
   if (stints.some(s => s.minProb < 0.5)) notes.push('Google was unsure of the place');
+  for (const st of stints) notes.push(...zoneNotes(k, st));
   row.sites = [...allSites];
   row.notes = notes;
   return row;
@@ -872,8 +958,9 @@ function avacLines(rows) {
       const comment = [...baseComment, b >= 1440 ? 'finished next day' : ''].filter(Boolean).join(' · ');
       const hint = quickReturn ? `left at ${hhmm(prevEnd)} and came back; tick only if it was work` : '';
       const approx = (i === 0 && r.inEst) || (i === spans.length - 1 && r.outEst);
+      const info = zoneNotes(r.key, r.stints[i]).join(' · ');
       out.push({ key: `${r.key}|${i}`, dayKey: r.key, date, rStart, rFin, aStart: hhmm(a), aFin: hhmm(b), meal,
-        mins, type, comment, hint, approx, use: !quickReturn && mins > 0 && mins >= minOver });
+        mins, type, comment, hint, approx, info, use: !quickReturn && mins > 0 && mins >= minOver });
     });
     if (!r.stints.length && r.note && r.rostered) {
       out.push({ key: `${r.key}|L`, dayKey: r.key, date, rStart, rFin, aStart: '', aFin: '', meal: '', mins: 0, type: 'Leave',
@@ -1168,7 +1255,7 @@ function lineSummary(k, l, on) {
   const day = l ? dayName(l.dayKey) : 'Added';
   const when = g('as') || g('af') ? `${g('as')}–${g('af')}` : '';
   const why = !on && l ? (l.hint ? ` (${l.hint})` : l.mins > 0 && l.mins < minOver ? ` (under ${minOver} min)` : !l.mins && l.type !== 'Leave' ? ' (no overtime)' : '') : '';
-  return `<b>${esc(day)} ${esc(g('date').replace(/\/\d{4}$/, ''))}</b><span>${esc(when)}${l && l.approx ? ' ≈' : ''}</span><span class="ot">${esc(g('ot') || (l && l.type === 'Leave' ? 'Leave' : ''))}${why}</span>`;
+  return `<b>${esc(day)} ${esc(g('date').replace(/\/\d{4}$/, ''))}</b><span>${esc(when)}${l && l.approx ? ' ≈' : ''}</span><span class="ot">${esc(g('ot') || (l && l.type === 'Leave' ? 'Leave' : ''))}${why}</span>${l && l.info ? `<small class="linfo">${esc(l.info)}</small>` : ''}`;
 }
 function lineItem(k, l, on) {
   const open = state.editRow === k, v = state.form.v;
@@ -1184,6 +1271,14 @@ function renderLines() {
   $('#lineList').innerHTML = m.all.map(l => lineItem(l.key, l, m.isOn(l))).join('') + m.f.extra.map(k => lineItem(k, null, true)).join('');
   $('#linesBtn').textContent = `Lines (${m.rows.length})`;
   $('#linesNote').textContent = m.all.some(l => l.approx) ? '≈ marks a time next to a gap in the location data: worth a second look.' : '';
+  renderZoneTip();
+}
+function renderZoneTip() {
+  const el = $('#zoneTip'), site = state.clusters.find(c => c.on), z = site && zoneFor(site);
+  if (!site || !state.raw.length) { el.innerHTML = ''; return; }
+  el.innerHTML = z
+    ? `Times run from first in to last out of ${esc(theZone(z.name))}, on any floor.<button type="button" class="linkbtn" data-zone>Change</button>`
+    : `Times run from arriving at and leaving the whole site.<button type="button" class="linkbtn" data-zone>Mark your unit</button> to time them from there instead.`;
 }
 function setLinesOpen(open) {
   $('#fvLines').hidden = !open;
@@ -1307,8 +1402,9 @@ function rawIndex(t) { const R = state.raw; let lo = 0, hi = R.length; while (lo
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 function dayMapData(k) {
   const row = dayRow(k); if (!row.stints.length) return null;
-  const sts = row.stints, first = sts[0], last = sts.reduce((a, b) => (b.e.t > a.e.t ? b : a));
-  const t0 = first.s.t - 12 * 60000, t1 = last.e.t + 12 * 60000, R = state.raw, fixes = [];
+  const sts = row.stints, first = sts[0], last = sts.reduce((a, b) => ((b.siteE || b.e).t > (a.siteE || a.e).t ? b : a));
+  const S = st => st.siteS || st.s, E = st => st.siteE || st.e;
+  const t0 = S(first).t - 12 * 60000, t1 = E(last).t + 12 * 60000, R = state.raw, fixes = [];
   for (let i = rawIndex(t0); i < R.length && R[i][0] <= t1; i++) fixes.push(R[i]);
   const off = first.s.off, midnight = keyToDate(k).getTime() - off * 60000, A = avacSettings();
   // the overtime as it stands on this week's form, edits included
@@ -1316,7 +1412,8 @@ function dayMapData(k) {
   const otMins = fm.rows.filter(r => r.l && r.l.dayKey === k).reduce((t, r) => { const q = parseOT(fm.v[`${r.k}.ot`]); return t + (q && q.mins ? q.mins : 0); }, 0);
   const lv = floorLevels(first.firstSite), d = keyToDate(k);
   return { key: k, title: `${DAY_NAMES[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`, name: A.name || 'You',
-    site: { lat: first.firstSite.lat, lng: first.firstSite.lng }, off, t0, t1, stints: sts.map(s => [s.s.t, s.e.t]),
+    site: { lat: first.firstSite.lat, lng: first.firstSite.lng }, off, t0, t1, stints: sts.map(s => [S(s).t, E(s).t]),
+    work: sts.map(s => [s.s.t, s.e.t, !!s.zone]), zone: (z => (z ? { name: z.name, poly: z.poly } : null))(zoneFor(first.firstSite)),
     rs: row.rs != null ? midnight + row.rs * 60000 : null, re: row.re != null ? midnight + row.re * 60000 : null,
     fixes, floorBase: lv ? lv.base : null, floorModes: lv ? lv.modes : [], noAlt: fixes.length > 0 && fixes.every(q => q.length < 5),
     otMins, countEarly: !!A.countEarly, seconds: 38 };
@@ -1377,6 +1474,46 @@ function showHowTo() {
   const d = $('#howTo'); if (!d) return;
   d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
+// marking the work area: a flat plan of a recent day with the ink pools on it
+function zoneDayFor(site) {
+  // the most recent work day at this site with plenty of raw readings
+  const keys = [...state.days.keys()].sort().reverse();
+  for (const k of keys) {
+    const sts = state.days.get(k); if (!sts.some(s => s.firstSite === site)) continue;
+    const a = (sts[0].siteS || sts[0].s).t, b = (sts[sts.length - 1].siteE || sts[sts.length - 1].e).t;
+    if (b - a < 3 * 3600000) continue;
+    let n = 0; for (let i = rawIndex(a); i < state.raw.length && state.raw[i][0] <= b; i++) if (zoneGood(state.raw[i])) n++;
+    if (n >= 60) return k;
+  }
+  return null;
+}
+function markZone(site) {
+  site = site || state.clusters.find(c => c.on);
+  const k = site && zoneDayFor(site);
+  if (!k) { alert('Marking a work area needs a recent Timeline export with raw readings from a full day there. Import a fresh export and try again.'); return; }
+  state.mapFromApp = true; location.hash = `#area/${k}`;
+}
+function openArea(k) {
+  if (state.dayMap && state.dayMapKey === 'area:' + k) return;
+  closeDayMap();
+  const D = dayMapData(k); if (!D) { location.replace(state.formWeek ? `#form/${state.formWeek}` : '#'); return; }
+  const site = state.days.get(k)[0].firstSite, z = zoneFor(site);
+  state.dayMapKey = 'area:' + k;
+  loadDayMap().then(() => {
+    if (state.dayMapKey !== 'area:' + k) return;
+    state.dayMap = window.DayMap.open(D, {
+      mode: 'zone', zone: z ? { name: z.name, poly: z.poly } : null,
+      cache: osmCache, osm: () => store.get('tos.osm', null), setOsm: v => store.set('tos.osm', v),
+      onSaveZone: nz => { saveZone(site, nz); refresh(); renderSites(); },
+      onClose: () => {
+        state.dayMap = null; state.dayMapKey = null;
+        if (mapClosing || !location.hash.startsWith('#area/')) return;
+        if (state.mapFromApp) history.back(); else location.replace(state.formWeek ? `#form/${state.formWeek}` : '#');
+        state.mapFromApp = false;
+      }
+    });
+  }).catch(() => { state.dayMapKey = null; alert("The plan couldn't load. Check you're online and try again."); });
+}
 function closeDayMap() {
   if (!state.dayMap) { state.dayMapKey = null; return; }
   mapClosing = true; const m = state.dayMap; state.dayMap = null; m.close(); mapClosing = false; state.dayMapKey = null;
@@ -1390,6 +1527,8 @@ function showForm(ws) {
 
 function route() {
   if (location.hash === '#demo') { openDemo(); return; }
+  const am = location.hash.match(/^#area\/(\d{4}-\d{2}-\d{2})$/);
+  if (am) { if (state.days && state.days.has(am[1])) openArea(am[1]); else location.replace('#'); return; }
   const mm = /^#map\/(\d{4}-\d{2}-\d{2})$/.exec(location.hash);
   if (mm && state.visits.length) {
     const ws = mondayOf(mm[1]);
@@ -1557,7 +1696,7 @@ $('#unlink').addEventListener('click', () => { store.del('tos.sheetUrl'); store.
 $('#forget').addEventListener('click', async () => {
   if (!confirm('Forget the saved location data, your details, rosters, workplaces, form edits and sheet link on this device? Your Google Sheet is not touched.')) return;
   await idb.del('data'); await idb.del('osm');
-  ['tos.sites', 'tos.roster', 'tos.rosters', 'tos.notes', 'tos.sharpen', 'tos.sheetUrl', 'tos.sheetLink', 'tos.avac', 'tos.avacPick', 'tos.avacType', 'tos.forms', 'tos.ruleOff', 'tos.linesOpen', 'tos.osm', 'tos.sound', 'tos.voice'].forEach(k => store.del(k));
+  ['tos.sites', 'tos.roster', 'tos.rosters', 'tos.notes', 'tos.sharpen', 'tos.sheetUrl', 'tos.sheetLink', 'tos.avac', 'tos.avacPick', 'tos.avacType', 'tos.forms', 'tos.ruleOff', 'tos.linesOpen', 'tos.osm', 'tos.sound', 'tos.voice', 'tos.zones'].forEach(k => store.del(k));
   location.hash = ''; location.reload();
 });
 
@@ -1574,6 +1713,8 @@ fv.addEventListener('change', e => {
   }
 });
 $('#demoBtn').addEventListener('click', () => { state.mapFromApp = true; });
+$('#zoneTip').addEventListener('click', e => { if (e.target.closest('[data-zone]')) markZone(); });
+$('#siteList').addEventListener('click', e => { const b = e.target.closest('[data-zone-site]'); if (b) markZone(state.clusters[+b.dataset.zoneSite]); });
 $('#lineList').addEventListener('click', e => {
   const mp = e.target.closest('[data-map]');
   if (mp) { state.mapFromApp = true; location.hash = `#map/${mp.dataset.map}`; return; }
