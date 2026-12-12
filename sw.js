@@ -1,7 +1,7 @@
 // Time on Site service worker: works offline, always prefers the newest version when online.
-const CACHE = 'time-on-site-v11';
+const CACHE = 'time-on-site-v12';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './apps-script.gs',
-  './daymap.js', './demo.js', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];
+  './daymap.js', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));

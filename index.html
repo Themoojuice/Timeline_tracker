@@ -51,8 +51,6 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .file { position: relative; }
 .file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .big { width: 100%; min-height: 56px; font-size: 17px; }
-.demo { margin-top: 10px; }
-.demo-note { margin: 6px 2px 0; font-size: 13px; color: var(--muted); text-align: center; }
 .status { margin: 12px 0 0; font-size: 14px; color: var(--muted); min-height: 1.5em; }
 .status.err { color: var(--warn); }
 .status a { color: var(--accent); font-weight: 600; }
@@ -234,8 +232,6 @@ footer { color: var(--muted); font-size: 13px; margin-top: 20px; }
       <input type="file" id="file" accept=".json,application/json" multiple>
       <span id="fileLabel">Import Timeline</span>
     </label>
-    <a class="btn big demo" href="#demo" id="demoBtn"><span aria-hidden="true">▶</span> Watch a sample day</a>
-    <p class="demo-note">A made-up doctor’s day, so you can see the replay before importing anything.</p>
     <p id="status" class="status" role="status" aria-live="polite"></p>
     <details class="help" id="howTo">
       <summary>How to get the Timeline file</summary>
@@ -734,10 +730,10 @@ function zoneNotes(k, st) {
   const m = tp => hm(minsFromMidnight(k, tp));
   if (st.zoneMiss) return [`no readings inside ${theZone(st.zoneMiss)}: timed from the whole site`];
   if (!st.zone) return [];
-  const n = theZone(st.zone.name), out = [`timed from ${n}`];
-  if (st.zone.outNext != null && st.zone.outNext - st.e.t > ZONE_GAP_MS) out.push(`left ${n} between ${m(st.e)} and ${m({ t: st.zone.outNext, off: st.e.off })}`);
-  if (st.siteE && st.siteE.t - st.e.t >= 15 * 60000) out.push(`still on site until ${m(st.siteE)}, not counted`);
-  if (st.siteS && st.s.t - st.siteS.t >= 15 * 60000) out.push(`on site from ${m(st.siteS)}`);
+  const n = theZone(st.zone.name), out = [`timed from ${n}`], zOut = { t: st.zone.out, off: st.e.off };
+  if (st.e.t === st.zone.out && st.zone.outNext != null && st.zone.outNext - st.e.t > ZONE_GAP_MS) out.push(`left ${n} between ${m(st.e)} and ${m({ t: st.zone.outNext, off: st.e.off })}`);
+  if (st.e.t - st.zone.out >= 10 * 60000) out.push(`left ${n} at ${m(zOut)}, then elsewhere on site until ${m(st.e)} (counted)`);
+  if (st.siteS && st.s.t - st.siteS.t >= 15 * 60000) out.push(`on site from ${m(st.siteS)}, before reaching ${n} (not counted)`);
   return out;
 }
 
@@ -813,8 +809,10 @@ function computeDays() {
       const zt = zoneTimes(z, a, b);
       if (!zt) { st.zoneMiss = z.name; return; }
       st.siteS = st.s; st.siteE = st.e;
-      st.s = { t: zt.in, off: st.s.off }; st.e = { t: zt.out, off: st.e.off };
-      st.zone = { name: z.name, inPrev: zt.inPrev, outNext: zt.outNext };
+      st.s = { t: zt.in, off: st.s.off };
+      // once you've come from the unit, time elsewhere on site still counts: the day ends when you leave the site
+      st.e = zt.out > st.siteE.t ? { t: zt.out, off: st.e.off } : st.siteE;
+      st.zone = { name: z.name, inPrev: zt.inPrev, out: zt.out, outNext: zt.outNext };
     });
   }
   const days = new Map();
@@ -842,7 +840,8 @@ function dayRow(k) {
   row.outMin = minsFromMidnight(k, last.e);
   row.onSite = stints.reduce((t, s) => t + minsFromMidnight(k, s.e) - minsFromMidnight(k, s.s), 0);
   row.inEst = first.zone ? first.zone.inPrev == null || first.s.t - first.zone.inPrev > ZONE_GAP_MS : first.before >= DATA_GAP_MIN && !first.sharpS;
-  row.outEst = last.zone ? !!last.dataEnds || last.zone.outNext == null || last.zone.outNext - last.e.t > ZONE_GAP_MS : (last.after >= DATA_GAP_MIN || last.dataEnds) && !last.sharpE;
+  const endsInZone = last.zone && last.e.t === last.zone.out;   // only when leaving the unit is also leaving the site's last reading
+  row.outEst = endsInZone ? !!last.dataEnds || last.zone.outNext == null || last.zone.outNext - last.e.t > ZONE_GAP_MS : (last.after >= DATA_GAP_MIN || last.dataEnds) && !last.sharpE;
   row.sharp = !!(first.sharpS || last.sharpE);
   row.zone = (stints.find(s => s.zone) || {}).zone || null;
   // on-site intervals for the timeline: each stint minus its off-site gaps
@@ -1277,7 +1276,7 @@ function renderZoneTip() {
   const el = $('#zoneTip'), site = state.clusters.find(c => c.on), z = site && zoneFor(site);
   if (!site || !state.raw.length) { el.innerHTML = ''; return; }
   el.innerHTML = z
-    ? `Times run from first in to last out of ${esc(theZone(z.name))}, on any floor.<button type="button" class="linkbtn" data-zone>Change</button>`
+    ? `Days start when you first reach ${esc(theZone(z.name))} (any floor) and end when you leave the site after it.<button type="button" class="linkbtn" data-zone>Change</button>`
     : `Times run from arriving at and leaving the whole site.<button type="button" class="linkbtn" data-zone>Mark your unit</button> to time them from there instead.`;
 }
 function setLinesOpen(open) {
@@ -1413,7 +1412,7 @@ function dayMapData(k) {
   const lv = floorLevels(first.firstSite), d = keyToDate(k);
   return { key: k, title: `${DAY_NAMES[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`, name: A.name || 'You',
     site: { lat: first.firstSite.lat, lng: first.firstSite.lng }, off, t0, t1, stints: sts.map(s => [S(s).t, E(s).t]),
-    work: sts.map(s => [s.s.t, s.e.t, !!s.zone]), zone: (z => (z ? { name: z.name, poly: z.poly } : null))(zoneFor(first.firstSite)),
+    work: sts.map(s => [s.s.t, s.e.t, !!s.zone, s.zone ? s.zone.out : null]), zone: (z => (z ? { name: z.name, poly: z.poly } : null))(zoneFor(first.firstSite)),
     rs: row.rs != null ? midnight + row.rs * 60000 : null, re: row.re != null ? midnight + row.re * 60000 : null,
     fixes, floorBase: lv ? lv.base : null, floorModes: lv ? lv.modes : [], noAlt: fixes.length > 0 && fixes.every(q => q.length < 5),
     otMins, countEarly: !!A.countEarly, seconds: 38 };
@@ -1445,34 +1444,6 @@ function openDayMap(k) {
       }
     });
   }).catch(() => { alert("The map couldn't load. Check you're online and try again."); location.replace(`#form/${mondayOf(k)}`); });
-}
-// the sample day: a made-up doctor in a made-up town, for anyone who hasn't imported anything
-let demoLoad = null;
-const loadDemo = () => demoLoad || (demoLoad = window.TOSDemo ? Promise.resolve() : new Promise((res, rej) => {
-  const sc = document.createElement('script'); sc.src = 'demo.js'; sc.onload = res; sc.onerror = () => { demoLoad = null; rej(new Error('demo script')); }; document.head.appendChild(sc);
-}));
-function openDemo() {
-  if (state.dayMap && state.dayMapKey === 'demo') return;
-  closeDayMap();
-  state.dayMapKey = 'demo';
-  Promise.all([loadDayMap(), loadDemo()]).then(() => {
-    if (state.dayMapKey !== 'demo' || location.hash !== '#demo') return;
-    const town = window.TOSDemo.osm();
-    state.dayMap = window.DayMap.open(window.TOSDemo.day(), {
-      cache: { get: async () => town, set: async () => {} }, osm: () => 'yes',
-      doneText: 'Try it with my Timeline', onDone: () => setTimeout(showHowTo, 80),
-      onClose: () => {
-        state.dayMap = null; state.dayMapKey = null;
-        if (mapClosing || location.hash !== '#demo') return;
-        if (state.mapFromApp) history.back(); else location.replace('#');
-        state.mapFromApp = false;
-      }
-    });
-  }).catch(() => { state.dayMapKey = null; alert("The sample day couldn't load. Check you're online and try again."); location.replace('#'); });
-}
-function showHowTo() {
-  const d = $('#howTo'); if (!d) return;
-  d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 // marking the work area: a flat plan of a recent day with the ink pools on it
 function zoneDayFor(site) {
@@ -1526,7 +1497,6 @@ function showForm(ws) {
 }
 
 function route() {
-  if (location.hash === '#demo') { openDemo(); return; }
   const am = location.hash.match(/^#area\/(\d{4}-\d{2}-\d{2})$/);
   if (am) { if (state.days && state.days.has(am[1])) openArea(am[1]); else location.replace('#'); return; }
   const mm = /^#map\/(\d{4}-\d{2}-\d{2})$/.exec(location.hash);
@@ -1712,7 +1682,6 @@ fv.addEventListener('change', e => {
     putFormState(m.ws, m.f); openForm(m.ws);
   }
 });
-$('#demoBtn').addEventListener('click', () => { state.mapFromApp = true; });
 $('#zoneTip').addEventListener('click', e => { if (e.target.closest('[data-zone]')) markZone(); });
 $('#siteList').addEventListener('click', e => { const b = e.target.closest('[data-zone-site]'); if (b) markZone(state.clusters[+b.dataset.zoneSite]); });
 $('#lineList').addEventListener('click', e => {

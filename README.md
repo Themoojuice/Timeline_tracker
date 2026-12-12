@@ -52,18 +52,14 @@ A hospital is one big site, but the day that matters is the one in your unit. Un
 
 From then on, wherever the raw readings reach (about the last month of each export):
 
-- **Arrived** is the first reading inside the unit and **left** is the last. The form never claims a minute the phone can't place you there.
+- **Arrived** is the first reading inside the unit. **Left** is when you leave the site after it: once you've come from the unit, time elsewhere on site (a late consult in the emergency department, say) still counts. Time on site *before* you reach the unit doesn't.
 - A phone sitting still keeps repeating the unit's access point at a loose accuracy (often 100 m). Those repeats count as still being there; they never place you anywhere new.
 - A single reading at the very start or end, with the phone seen somewhere else in between, is treated as walking past the door and ignored.
-- If the next reading after you left is more than 10 minutes later, the line is marked ≈ and says when you left the unit (*between 16:15 and 16:26*, say).
-- If you stayed on site for 15 minutes or more after leaving the unit, the line says so (*still on site until 16:43, not counted*), so you can decide.
+- If you stayed on site 10 minutes or more after leaving the unit, the line says so (*left the MHU at 16:20, then elsewhere on site until 16:43 (counted)*).
+- When leaving the unit is your last reading on site and the next reading is more than 10 minutes later, the line is marked ≈ with the window (*between 16:15 and 16:26*, say).
 - A stint with no readings inside the unit (a recall elsewhere on campus, say) is timed from the whole site and says so.
 
 Those notes show in the Lines panel and the export, never on the printed form. The replay outlines the unit in red on every floor, captions *into the MHU* and *left the MHU*, and its summary uses the same times as the form, plus how long you were actually inside.
-
-## Sample day
-
-**Watch a sample day** on the front page, or the link [`#demo`](https://themoojuice.github.io/Timeline_tracker/#demo), plays a made-up registrar's made-up day at a made-up hospital, so anyone can see the replay before importing anything. Nothing in it is real: the town is invented and sits in open water in the Coral Sea, and it makes no network requests.
 
 ## Install it
 

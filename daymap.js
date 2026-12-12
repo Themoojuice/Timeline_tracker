@@ -207,7 +207,7 @@
     const rate = p => { const i = search(playA, clamp(p, 0, total - 1e-6)); return (realA[i + 1] - realA[i]) / 1000 / (playA[i + 1] - playA[i]); };
 
     /* the times the form uses: first in and last out of the work area when one is marked, else of the site */
-    const work = D.work && D.work.length === stints.length ? D.work.map(w => [w[0], w[1], !!w[2]]) : stints.map(([a, b]) => [a, b, false]);
+    const work = D.work && D.work.length === stints.length ? D.work.map(w => [w[0], w[1], !!w[2], w[3] == null ? null : w[3]]) : stints.map(([a, b]) => [a, b, false, null]);
     const W0 = work[0][0], W1 = work[work.length - 1][1];
     const zoneXY = D.zone && Array.isArray(D.zone.poly) && D.zone.poly.length >= 3 ? D.zone.poly.map(([la, ln]) => P(la, ln)) : null;
     const zn = D.zone ? the(D.zone.name || 'work area') : '';
@@ -230,10 +230,13 @@
     stints.forEach(([a, b], j) => { if (j > 0) ev.push({ t: a, text: `${hm(a, off)} · back on site` }); if (j + 1 < stints.length) ev.push({ t: b, text: `${hm(b, off)} · left` }); });
     if (re != null && re > S0 && re < E1) ev.push({ t: re, text: `${hm(re, off)} · rostered finish`, red: true, bell: true });
     const wl = work[work.length - 1], otTxt = D.otMins ? ` · ${dur(D.otMins * 60000)} overtime` : '';
-    if (wl[2]) {
-      ev.push({ t: wl[1], text: `${hm(wl[1], off)} · left ${zn}${otTxt}`, red: !!D.otMins });
-      if (E1 - wl[1] >= 15 * 60000) ev.push({ t: E1, text: `${hm(E1, off)} · off site` });
-    } else ev.push({ t: E1, text: `${hm(E1, off)} · left${otTxt}`, red: !!D.otMins });
+    if (wl[2] && wl[3] != null && wl[1] - wl[3] >= 3 * 60000) {
+      // left the unit, then elsewhere on site: that still counts, so the day ends at the site's door
+      ev.push({ t: wl[3], text: `${hm(wl[3], off)} · left ${zn}` });
+      ev.push({ t: wl[1], text: `${hm(wl[1], off)} · left${otTxt}`, red: !!D.otMins });
+    } else if (wl[2]) ev.push({ t: wl[1], text: `${hm(wl[1], off)} · left ${zn}${otTxt}`, red: !!D.otMins });
+    else ev.push({ t: E1, text: `${hm(E1, off)} · left${otTxt}`, red: !!D.otMins });
+    if (wl[1] < E1 - 15 * 60000) ev.push({ t: E1, text: `${hm(E1, off)} · off site` });
     ev.sort((p, q) => p.t - q.t);
     ev.forEach(e => { e.p = unwarp(e.t); });
 
@@ -1367,7 +1370,7 @@
       const per = new Map();
       for (const s of T.spots) { const ms = spotTime.get(s) || 0; if (!s.out && ms >= 60000 && inside([s.x, s.y], zEdit.poly)) per.set(s.z, (per.get(s.z) || 0) + ms); }
       tip.textContent = per.size
-        ? `Inside it on ${D.title}: ${[...per].sort((a, b) => a[0] - b[0]).map(([f, ms]) => `${floorName(f)} ${dur(ms)}`).join(' · ')}. Arrival and departure will be timed from here.`
+        ? `Inside it on ${D.title}: ${[...per].sort((a, b) => a[0] - b[0]).map(([f, ms]) => `${floorName(f)} ${dur(ms)}`).join(' · ')}. Your day will start when you first reach it.`
         : 'Nothing from this day falls inside that loop. Draw around the ink pools where you work.';
     }
     function zoneSync() {
